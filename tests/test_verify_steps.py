@@ -285,3 +285,26 @@ def test_ask_secret_needs_a_field(monkeypatch):
     d, _ = _secret_desk(monkeypatch, b"x")
     with pytest.raises(AgentError, match="into"):
         d._ask_secret({"ask_secret": "OpenAI key"})
+
+
+@win
+def test_empty_screen_points_to_windows_elsewhere(monkeypatch):
+    from deskpilot import desktop as dk
+    from deskpilot.config import Rect
+    from deskpilot.privacy import Privacy
+    from deskpilot.winutil import Win
+
+    d = dk.Desktop.__new__(dk.Desktop)
+    d.areas_ = [Rect(0, 0, 1920, 1200)]
+    monkeypatch.setattr(dk.Desktop, "areas", property(lambda self: self.areas_))
+    d.privacy = Privacy({})
+    d.win_refs, d.win_by_ref = {}, {}
+    wins = [Win(1, "YouTube - Google Chrome", "Chrome_WidgetWin_1", (-32000, -32000, -31840, -31972), True, 10),
+            Win(2, "Herdr", "x", (1920, 0, 3840, 1200), False, 11)]
+    monkeypatch.setattr(dk.winutil, "windows", lambda include_minimized=False: wins)
+    monkeypatch.setattr(Win, "exe", lambda self: "chrome.exe", raising=False)
+    out = d._nothing_here()
+    assert '"YouTube - Google Chrome" (minimized)' in out and '"Herdr" (on another screen)' in out
+    assert "move_here" in out
+    monkeypatch.setattr(dk.winutil, "windows", lambda include_minimized=False: [])
+    assert "anywhere else" in d._nothing_here()

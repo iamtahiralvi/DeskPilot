@@ -536,6 +536,23 @@ class Desktop:
         a = self.session.primary_area()
         return f"screen {int(self.session.monitor) + 1} ({a.width}x{a.height})"
 
+    def _nothing_here(self) -> str:
+        """No window on the controlled screen: say where the user's windows are instead (minimized, or on another
+        screen), so the agent brings the right one over rather than opening a second copy."""
+        elsewhere = []
+        for w in winutil.windows(include_minimized=True):
+            if w.minimized or not winutil.on_area(w, self.areas):
+                where = "minimized" if w.minimized else "on another screen"
+                title = "(private)" if self._private(w) else _clip(w.title, 50)
+                elsewhere.append(f'{self.wref(w.hwnd)} "{title}" ({where})')
+            if len(elsewhere) >= 8:
+                break
+        if not elsewhere:
+            return "no windows on this screen, or anywhere else. Use launch(...) to open an app."
+        return ("no windows on this screen. Open elsewhere: " + ", ".join(elsewhere) + ". To use one, bring it here "
+                'with window("move_here", "w3") or window("restore", "w3"), or launch() it (that switches to an '
+                "open tab or window instead of opening another copy).")
+
     def _private(self, w: winutil.Win) -> bool:
         return self.privacy.is_private(w.title, w.exe())
 
@@ -667,7 +684,7 @@ class Desktop:
                 by_ref_all.update(by_ref)
             return "\n".join(out) if len(out) > 1 else "taskbar not found on the controlled screen"
         if not wins:
-            return out[0] + "\nno windows on this screen. Use launch(...) to open an app."
+            return out[0] + "\n" + self._nothing_here()
         targets = wins if scope == "screen" else wins[:1]
         per = max(40, max_nodes // len(targets))
         for w in targets:
