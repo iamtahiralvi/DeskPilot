@@ -82,6 +82,19 @@ class Privacy:
         words = rules.get("private_windows", DEFAULT_PRIVATE_WINDOWS) or []
         self.words = [w.lower() for w in words if w]
         self.enabled = rules.get("redact_secrets", True)
+        self._secrets: list[re.Pattern] = []  # values the user gave through the secret box (never shown to the AI)
+
+    def add_secret(self, value: str) -> None:
+        """Hide this exact value (and a cut-off start of it, as long field values are shown shortened) from
+        everything the AI reads, even with redact_secrets off."""
+        value = value.strip()
+        if not value:
+            return
+        head = value[:10] if len(value) > 12 else value
+        self._secrets.append(re.compile(re.escape(head) + (r"\S*" if head != value else "")))
+
+    def clear_secrets(self) -> None:
+        self._secrets.clear()
 
     def is_private(self, title: str, exe: str = "") -> bool:
         t, e = title.lower(), exe.lower()
@@ -89,6 +102,8 @@ class Privacy:
 
     def text(self, s: str) -> str:
         s, tags, other = strip_hidden(s)
+        for p in self._secrets:
+            s = p.sub("[secret]", s)
         s = redact(s) if self.enabled else s
         if tags or other > 20:  # a few zero-width spaces are normal on the web; a lot, or any tag text, is not
             s += "\n" + HIDDEN_WARNING

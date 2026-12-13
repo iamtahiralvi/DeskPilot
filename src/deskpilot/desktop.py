@@ -36,6 +36,11 @@ class AgentError(Exception):
     pass
 
 
+class ScreenChanged(AgentError):
+    """The screen is no longer the one the AI planned its steps for (the user used it, or another app came to the
+    front): the batch stops and the AI gets the screen as it is now, instead of clicking on stale positions."""
+
+
 class OverlayClient:
     """Talks to the overlay + control panel process."""
 
@@ -112,6 +117,11 @@ class Desktop:
         # When the agent last looked (snapshot, find, screenshot of any size). An act() with no look in the last
         # look_fresh_seconds shows the screen instead of acting blind. 0 = must look (start, or after a pause).
         self.last_look = 0.0
+        # The screen (thumb, window in front) as the AI last saw it. The next act() compares it with the screen
+        # now: if the user used the PC in between and the screen differs, the AI's planned steps are stale.
+        self._seen = None
+        self._shot_stale = ""  # why [x,y] from the last screenshot must not be clicked any more ("" = still fine)
+        self._secret_fields: set[tuple[str, str]] = set()  # (role, name) of fields that got a secret: blacked out
         try:
             self.look_fresh = float(self.gate.policy.rules.get("look_fresh_seconds", 60))
         except (TypeError, ValueError):
@@ -160,6 +170,8 @@ class Desktop:
             keep = 7.0
         self.timeline = TL.Timeline(bool(self.gate.policy.rules.get("timeline", True)), keep, self.screen_lock.label)
         self._typed_secret = False
+        self._typed_private = False  # the last type step went into a login/server/code field, or looked personal
+        self._zoomed = ""  # a window whose zoom the agent changed this task (and hasn't set back)
         try:
             self.budget = int(self.gate.policy.rules.get("token_budget_per_task", 100000) or 0)
         except (TypeError, ValueError):
@@ -201,6 +213,7 @@ class Desktop:
             self.pause_reason = ""
             self.overlay.send({"op": "paused", "v": ""})
         self.task_tokens = 0
+        zoomed, self._zoomed = self._zoomed, ""
         steps, self.task_log = self.task_log, []
         self._moving = None
         restored = self._restore_user_clip() if self._user_clip is not None else ""
@@ -225,6 +238,9 @@ class Desktop:
             out += f" ({restored})"
         if admin_note:
             out += " " + admin_note
+        if zoomed and reason == "done":
+            out += (f"\n⚠ You changed the zoom of {zoomed} during this task and didn't set it back. Put it back the "
+                    'way the user had it: focus that window and act([{"key": "ctrl+0"}]).')
         if reason == "done" and steps:
             shown = steps[-40:]
             out += f"\nWhat you did this task ({len(steps)} steps" + (", last 40" if len(steps) > 40 else "") + "):\n"
@@ -605,10 +621,10 @@ class Desktop:
                  region=None) -> str:
         self.ensure_ready()
         if scope == "ocr" or region is not None:
-            self.last_look = time.time()
+            self._looked()
             return self._ocr_snapshot(filter, None if region is None else self._region_rect(region))
         if elevation.secure_desktop():
-            self.last_look = time.time()
+            self._looked()
             return elevation.SECURE_DESKTOP_MSG
         wins = [w for w in winutil.windows() if winutil.on_area(w, self.areas)]
         out = [f"{self._screen_label()}"]
@@ -631,7 +647,7 @@ class Desktop:
         if scope not in ("screen",) and len(wins) > 1:
             out.append("other windows: " + ", ".join(f'{self.wref(w.hwnd)} "{w.title[:40]}"' for w in wins[1:8]))
         self.last = {"hwnd": wins[0].hwnd, "by_ref": by_ref_all, "scope": scope, "filter": filter}
-        self.last_look = time.time()
+        self._looked()
         return "\n".join(out)
 
     def _taskbars(self) -> list[int]:
@@ -651,8 +667,10 @@ class Desktop:
             l, t, r, b = w.rect
             if area.intersects(l, t, r, b) and self._private(w):
                 rects.append(w.rect)
+        secret = getattr(self, "_secret_fields", set())
         for info in list(self.refs.info.values()) + [type("I", (), v) for v in self.web.values()]:
-            if getattr(info, "password", False):
+            if getattr(info, "password", False) or \
+                    (secret and (getattr(info, "role", ""), getattr(info, "name", "")) in secret):
                 rects.append(info.rect)
         return rects
 
@@ -676,7 +694,7 @@ class Desktop:
     def find(self, text: str | None = None, role: str | None = None, limit: int = 15) -> str:
         self.ensure_ready()
         hits = self._find(text, role, limit)
-        self.last_look = time.time()
+        self._looked()
         if not hits:
             return f"not found: {text or role}"
         return "\n".join(hits)
@@ -750,7 +768,8 @@ class Desktop:
             draw_marks(img, area, [i for i in infos if i])
         data, scale = encode_jpeg(img, max_side)
         self.shot = (area.left, area.top, scale)
-        self.last_look = time.time()
+        self._shot_stale = ""
+        self._looked()
         w, h = int(img.width * scale), int(img.height * scale)
         when = (f"settled: nothing moved for a moment ({ms} ms after the call)" if settled else
                 f"the screen was STILL CHANGING after {ms} ms (animation or loading): look again before relying on it")
@@ -877,6 +896,10 @@ class Desktop:
         """target -> (x, y, name, info). Accepts ref 'e12'/'b12', [x, y] image/screen px, visible text,
         or {"ocr": "Save Widget", "nth": 1, "in": region} (text found on the screen image by OCR)."""
         if isinstance(target, (list, tuple)) and len(target) == 2:
+            if self._shot_stale:
+                raise AgentError(f"[{target[0]}, {target[1]}] was not clicked: {self._shot_stale.rstrip('.')}, so "
+                                 "positions from your last screenshot may now point at something else. Take a new "
+                                 "screenshot() first, or click by ref or visible text")
             ox, oy, sc = self.shot or (self.areas[0].left, self.areas[0].top, 1.0)
             x, y = int(ox + target[0] / sc), int(oy + target[1] / sc)
             if not self.session.allowed(x, y):
@@ -981,14 +1004,54 @@ class Desktop:
                 self._admin_blocked(root)
 
     # ------------------------------------------------------------ actions
-    def _orient(self) -> str | None:
-        """First action of a task without having looked: show the screen instead of acting on assumptions
-        (another window may be on top, the page may differ, old refs may point at the wrong thing)."""
-        if not self.look_first or (self.last_look and time.time() - self.last_look < self.look_fresh):
+    def _looked(self) -> None:
+        """The AI has just been shown the screen: remember it as the screen its next steps are planned for."""
+        self.last_look = time.time()
+        try:
+            self._seen = (thumb(grab(self.areas[0])), _root_of(winutil.foreground()))
+        except Exception:
+            self._seen = None
+        self.input.mark()  # input from here on, that isn't the agent's own, is the user's
+
+    def _user_changed_screen(self, steps: list) -> str:
+        """Between the AI's last look and this act(), did the user use the PC and change the screen? Then the
+        steps were planned for a screen that is gone (the classic: the user clicks around while the AI thinks,
+        and the AI then clicks where a button used to be). Returns why, or "" when it is safe to go on."""
+        if not self._seen or not self.last_look or not act_mod.input_since_ours():
+            return ""
+        if act_mod.buttons_down() or act_mod.ms_since_input() < 800:
+            self._yield_to_user()  # they are still at it: wait until they let go (raises UserBusy)
+        then, fg_then = self._seen
+        try:
+            now = thumb(grab(self.areas[0]))
+        except Exception:
+            return ""
+        fg = _root_of(winutil.foreground())
+        if fg and fg_then and fg != fg_then and not _related(fg, fg_then):
+            # A window in front on another screen (e.g. the terminal where the user talks to the AI) only matters
+            # when the first step sends keys without clicking into something first.
+            first = _kind(steps[0]) if steps else ""
+            keys_first = first == "key" or (first in ("type", "paste", "paste_file") and "into" not in steps[0])
+            if _on_areas(fg, self.areas) or keys_first:
+                return f"the user used the PC since you last looked, and now {self._window_desc(fg)} is in front"
+        if changed(then, now, self._moving):
+            return ("the user used the PC since you last looked and the screen changed (they may have clicked, "
+                    "typed, scrolled or switched pages)")
+        return ""
+
+    def _orient(self, reason: str = "") -> str | None:
+        """First action of a task without having looked, or after the user changed the screen: show the screen
+        instead of acting on assumptions (another window may be on top, old refs may point at the wrong thing)."""
+        if not reason and (not self.look_first or (self.last_look and time.time() - self.last_look < self.look_fresh)):
             return None
-        self.ui_log("👀 looking at the screen before acting")
+        self.ui_log("👀 screen changed: looking again before acting" if reason else "👀 looking at the screen before acting")
         snap = self.snapshot()
-        audit({"event": "orient"})
+        audit({"event": "orient", "reason": "user_changed" if reason else "stale"})
+        if reason:
+            return (f"NOT DONE: {reason}, so NONE of your steps were run (they were planned for the screen before). "
+                    "Here is the screen as it is now. Read it, check whether the user already did part of the task, "
+                    "and send only the steps that still make sense on THIS screen. [x,y] from your last screenshot "
+                    "no longer apply.\n" + snap)
         return (f"NOT DONE YET: you haven't looked at the screen in the last {self.look_fresh:g}s (or the user paused "
                 "or took over since), so here is the screen as it is right now. "
                 "Read it: which window is on top, what page or state it is in, what is focused. Then send act "
@@ -1011,11 +1074,14 @@ class Desktop:
             return
         if not ok:
             text += f"  ✗ {why[:120]}"
-        self.timeline.record(text, ok=ok, img=img if ok else None)
+        self.timeline.record(text, ok=ok, img=img)
 
     def _safe_step_text(self, st) -> str:
         if self._typed_secret or (isinstance(st, dict) and "type" in st and st.get("secret")):
             return "type *** (password field)"
+        if getattr(self, "_typed_private", False) and isinstance(st, dict) and "type" in st:
+            into = f" into {json.dumps(st['into'], ensure_ascii=False)[:40]}" if "into" in st else ""
+            return f"type *** ({len(str(st['type']))} chars, private field){into}"
         return self.privacy.text(_step_text(st))
 
     def _after_step(self, st, before):
@@ -1034,6 +1100,51 @@ class Desktop:
         except Exception:  # a failed capture must not hide what the steps did; assume it changed (no false alarm)
             return None, before, True
 
+    def _verify_unchanged(self, st, done: int, total: int, before, fg_after: int, notes: list[str]) -> None:
+        """Before a step: is the screen still the one left by the previous step? Raises ScreenChanged when not.
+
+        - The user used the mouse or keyboard (or holds Ctrl/Shift/Alt): wait until they let go, then compare the
+          screen with how the last step left it. Unchanged (they only nudged the mouse) = go on; changed (they
+          clicked, typed, zoomed, scrolled, moved a window) = stop, because positions and refs may now be wrong.
+        - Another app came to the front by itself (a popup stole focus): stop before clicking or typing into it.
+        """
+        doing = self.input.user_active()
+        if doing:
+            waited = self._yield_to_user()  # raises UserBusy if they keep going
+            try:
+                now = thumb(grab(self.areas[0]))
+            except Exception:
+                now = None
+            fg = _root_of(winutil.foreground())
+            what = "the user " + " and ".join(doing)
+            if fg != fg_after and fg_after:
+                raise ScreenChanged(f"{what}, and now {self._window_desc(fg)} is in front, not the window your "
+                                    "steps were for.")
+            if now is None or before is None or changed(before, now, self._moving):
+                raise ScreenChanged(f"{what} and the screen changed (they may have clicked, typed, scrolled or "
+                                    "zoomed), so positions and refs from before may be wrong.")
+            notes.append(f"note: {what} before step {done + 1}; waited {waited:.0f}s until they let go. The screen "
+                         "looked the same afterwards, so the steps went on.")
+            return
+        if done and _kind(st) in EFFECT_STEPS - {"navigate"}:
+            fg = _root_of(winutil.foreground())
+            if fg and fg_after and fg != fg_after and not _related(fg, fg_after):
+                pid = elevation.window_pid(fg)
+                if pid not in winutil.OWN_PIDS and pid != elevation.window_pid(fg_after) \
+                        and win32gui.IsWindowVisible(fg) and win32gui.GetWindowText(fg):
+                    raise ScreenChanged(f"{self._window_desc(fg)} came to the front by itself after step {done}, "
+                                        "so the next step would have gone to it (fine if you expected that).")
+
+    def _window_desc(self, hwnd: int) -> str:
+        try:
+            title = win32gui.GetWindowText(hwnd)
+            exe = winutil._exe_name(elevation.window_pid(hwnd))
+            if self.privacy.is_private(title, exe):
+                title = "(private)"
+            return f'"{_clip(title, 50)}" ({exe})'
+        except Exception:
+            return "another window"
+
     def _focus_text(self) -> str:
         f = self.uia.focused()
         if not f:
@@ -1046,7 +1157,14 @@ class Desktop:
             raise AgentError("steps must be a non-empty list")
         if elevation.secure_desktop():
             raise AgentError(elevation.SECURE_DESKTOP_MSG + " None of your steps were run.")
-        brief = self._orient()
+        try:
+            reason = self._user_changed_screen(steps)
+        except UserBusy as e:
+            return (f"USER BUSY: {e}, so none of your steps were run. They are working on the screen right now: "
+                    "wait, or ask the user before continuing.")
+        if reason:
+            self._shot_stale = reason
+        brief = self._orient(reason)
         if brief:
             return brief
         self._claim()
@@ -1061,35 +1179,39 @@ class Desktop:
         notes: list[str] = []
         report: list[str] = []
         effects = moved_any = 0
+        stopped = False  # the batch stopped because the screen is no longer what the AI saw
+        failed_img = None
         self.input.expect = None  # the user may use the mouse between calls; only watch it during this batch
         try:
             self._settle(self.areas[0], max_wait=0.6)  # baseline, and learns any area that never stops moving
             before = self._last_thumb
+            fg_after = _root_of(winutil.foreground())  # the window in front after the last step
+            self.input.mark()  # from here on, any mouse or keyboard input that isn't ours is the user's
             for st in steps:
                 tries = 0
                 while True:
                     self._check_paused()
+                    # Verify before every step that the screen is still the one the steps were planned for.
+                    self._verify_unchanged(st, done, len(steps), before, fg_after, notes)
                     if tries == 0:
                         self.ui_log(_step_text(st))
                     portable = self._portable(st)
                     try:
-                        self._typed_secret = False
+                        self._typed_secret = self._typed_private = False
                         note = self._step(st)
                         break
                     except act_mod.CursorBlocked:
                         raise AgentError(self._cursor_blocked_msg())
                     except UserInterrupted as e:
                         if not e.retry:
-                            raise AgentError(f"{e}. Check the screen before trying again")
+                            raise ScreenChanged(f"{e}. Check the screen before trying again")
                         tries += 1
                         if tries > 3:
                             raise AgentError("the user keeps using the mouse; ask them before continuing")
-                        waited = self._yield_to_user()
-                        busy = "USER BUSY: " if waited >= 5 else ""
-                        notes.append(f"note: {busy}the user took the mouse during step {done + 1}; waited "
-                                     f"{waited:.0f}s until they let go, then redid that step. The screen may have "
-                                     "changed.")
+                        # The step was cut short before it clicked or typed; the loop's check above waits for the
+                        # user to let go and redoes it only if they left the screen as it was.
                 img, before, moved = self._after_step(st, before)
+                fg_after = _root_of(winutil.foreground())
                 self._log_step(st, img=img)
                 parts = [note] if note else []
                 if _kind(st) in EFFECT_STEPS:
@@ -1108,14 +1230,32 @@ class Desktop:
             err = (f"USER BUSY: {e}, so this step was not done. They are working on the screen right now: do not "
                    "fight them or retry in a loop. Wait, or ask the user; call act again with the remaining steps "
                    "when you continue (it waits for them to let go).")
+        except ScreenChanged as e:
+            err, stopped = str(e), True
+            self._shot_stale = str(e)
         except (AgentError, ValueError, OSError, RuntimeError) as e:
             err = str(e)
+        held = self.input.release_held()
+        if held:
+            notes.append(f"note: released {'+'.join(held)}, which your steps left held down (a held Ctrl turns "
+                         "scrolling into zoom and clicks into ctrl+clicks). Pair key_down with key_up in one act.")
         res = list(notes)
         if err:
             if done < len(steps):
-                self._log_step(steps[done], ok=False, why=err)
-            res.append(f"step {done + 1} failed: {err}" + (f" ({done} steps done)" if done else ""))
-            self.ui_log(f"✗ {err[:60]}")
+                try:  # a picture of the screen when the step failed: the one the user most wants to see
+                    area = self.areas[0]
+                    failed_img = black_out(grab(area), area, self._private_rects(area))
+                except Exception:
+                    failed_img = None
+                self._log_step(steps[done], ok=False, why=err, img=failed_img)
+            if stopped:
+                res.append(f"STOPPED before step {done + 1} of {len(steps)}: {err} Steps {done + 1}-{len(steps)} were "
+                           "NOT run" + (f" ({done} done before that)" if done else "")
+                           + ". Read the screen below, then send the steps that still make sense on it.")
+                self.ui_log("⚠ screen changed: re-checking before going on")
+            else:
+                res.append(f"step {done + 1} failed: {err}" + (f" ({done} steps done)" if done else ""))
+                self.ui_log(f"✗ {err[:60]}")
         elif effects and not moved_any:
             res.append(f"⚠ ran {done} steps, but the screen did NOT change after any of them: they probably had no "
                        "effect (focus elsewhere, app still loading, keys not reaching it). Check before continuing.")
@@ -1124,19 +1264,21 @@ class Desktop:
         res += report
         if elevation.secure_desktop():  # e.g. a click on "Install" brought up a UAC prompt
             res.append(elevation.SECURE_DESKTOP_MSG)
-        self.last_look = time.time()
+        self._looked()
         shot = None
-        if observe != "none" and not self.pause_reason == "stopped":
+        if (observe != "none" or stopped) and not self.pause_reason == "stopped":
             img, ms, settled = self._settle(self.areas[0], max_wait=2.0)
             if not settled:
                 res.append(f"(screen still changing {ms} ms after the last step: loading or animating)")
             try:
-                res.append(self._observe(prev_hwnd, prev, "diff" if observe == "screenshot" else observe))
+                mode = "full" if stopped else "diff" if observe in ("screenshot", "none") else observe
+                res.append(self._observe(prev_hwnd, prev, mode))
             except AgentError as e:
                 res.append(str(e))
             if observe == "screenshot":
                 data, scale = encode_jpeg(img, 1280)
                 self.shot = (self.areas[0].left, self.areas[0].top, scale)
+                self._shot_stale = ""
                 res.append(f"Screenshot below ({int(img.width * scale)}x{int(img.height * scale)}): click with "
                            "[x,y] in its pixels.")
                 black = self._black_hint(img, self.areas[0])
@@ -1185,6 +1327,8 @@ class Desktop:
         """Run one step. Returns a short note on what happened (or "")."""
         if not isinstance(st, dict):
             raise AgentError(f"each step must be an object, got {st!r}")
+        if "ask_secret" in st:
+            return self._ask_secret(st)
         if "paste" in st or "paste_file" in st:
             return self._paste(st)
         if "navigate" in st:
@@ -1229,6 +1373,7 @@ class Desktop:
             f = self._settled_focus()
             self._guard_keys()
             self._typed_secret = bool(f and f.password)
+            self._typed_private = _private_input(text, f.name if f else "", name if "into" in st else "")
             self._require({"kind": "type", "password": bool(f and f.password), "name": f.name if f else ""})
             delay = _delay(st, 0.012)
             check = bool(st.get("verify")) and not self._typed_secret
@@ -1254,7 +1399,7 @@ class Desktop:
                            "name": f.name if f else ""})
             for _ in range(int(st.get("repeat", 1))):
                 self.input.press(combo)
-            return
+            return self._zoom_note(combo)
         if "key_down" in st:
             self._guard_keys()
             self.input.key_down(st["key_down"])
@@ -1275,6 +1420,8 @@ class Desktop:
             dy = amount if direction == "down" else -amount if direction == "up" else 0
             dx = amount if direction == "right" else -amount if direction == "left" else 0
             self.input.scroll(x, y, dy, dx)
+            if dy and 0x11 in self.input.held:  # ctrl+wheel zooms
+                return self._zoom_note("ctrl+wheel")
             return
         if "drag" in st:
             x1, y1, name, info = self._resolve(st["drag"])
@@ -1299,7 +1446,22 @@ class Desktop:
         if "launch" in st:
             self.launch(str(st["launch"]), observe=False, new_window=bool(st.get("new", False)))
             return
-        raise AgentError(f"unknown step {st}")
+        raise AgentError(f"unknown step {json.dumps(st, ensure_ascii=False)[:80]}. Steps are: "
+                         + ", ".join(STEP_KINDS) + '. To find then click, use {"click": "visible text"}')
+
+    def _zoom_note(self, combo: str) -> str:
+        """ctrl+plus/minus/0 (or ctrl+wheel) zooms browsers and most apps. Note it, so the agent knows positions
+        from before are stale and sets the zoom back before it finishes."""
+        parts = combo.lower().split("+")
+        if "ctrl" not in parts or parts[-1] not in ("plus", "minus", "=", "-", "0", "wheel", "add", "subtract"):
+            return ""
+        fg = _root_of(winutil.foreground())
+        if parts[-1] == "0":
+            self._zoomed = ""
+            return "zoom reset to 100%"
+        self._zoomed = self._window_desc(fg) if fg else "the window in front"
+        return ("⚠ this changes the zoom: positions and refs from before are stale (look again); set it back with "
+                "ctrl+0 when you are done")
 
     def _settled_focus(self, timeout: float = 1.5):
         """Wait until keyboard focus stops moving (window + element read twice the same), so the first typed
@@ -1395,7 +1557,73 @@ class Desktop:
         return ""
 
     # ---- paste without losing the user's clipboard
-    def _paste(self, st: dict) -> str:
+    def _clip_paste(self, text: str) -> int:
+        """Ctrl+V `text` into the focused field through the clipboard (kept out of clipboard history), then put
+        the user's clipboard back. Returns how many clipboard items could not be put back."""
+        area = self.areas[0]
+        before = thumb(grab(area))
+        saved, lost = clip.save()
+        try:
+            clip.set_text(text, private=True)
+            self.input.press("ctrl+v")
+            # Restore only once the app has taken the text (the screen changes), so it can't paste the old content.
+            end = time.time() + min(3.0, 1.0 + len(text) / 20000)
+            while time.time() < end and not changed(before, thumb(grab(area)), self._moving):
+                time.sleep(0.1)
+            time.sleep(0.25)
+        finally:
+            clip.restore(saved)
+        return lost
+
+    def _ask_secret(self, st: dict) -> str:
+        """{"ask_secret": "Stripe secret key", "into": T}: the user pastes the secret into DeskPilot's own box and
+        DeskPilot pastes it into the field. The value never reaches the AI: replies, step log and timeline only
+        say that a secret was entered, the value is scrubbed from any text the AI reads later, and the field is
+        blacked out in screenshots."""
+        what = " ".join(str(st.get("ask_secret") or "").split())[:120] or "A secret"
+        if "into" not in st:
+            raise AgentError('ask_secret needs "into": the field the secret goes in (a ref or its visible label)')
+        x, y, name, info = self._resolve(st["into"])
+        self._guard_point(x, y)
+        where = f'the "{_clip(name, 40)}" field' if name else "the field Claude picked"
+        self.ui_state("waiting")
+        self.ui_log(f"🔑 waiting for you: {_clip(what, 40)}")
+        audit({"event": "secret_asked", "what": what, "field": name})
+        value = ""
+        try:
+            out = subprocess.run([sys.executable, "-m", "deskpilot.secretbox", what, where, "300"],
+                                 capture_output=True, timeout=330, creationflags=NO_WINDOW)
+            value = out.stdout.decode("utf-8", "replace").strip()
+        except Exception:
+            value = ""
+        finally:
+            self.ui_state("working")
+            self.input.expect = None  # the user used the mouse and keyboard on the box: that is not a takeover
+            self.input.grace()
+            self.input.mark()
+        if not value:
+            audit({"event": "secret_cancelled", "what": what})
+            raise AgentError("the user cancelled the secret box (or it timed out), so nothing was entered. Do not "
+                             "ask again on your own; ask the user what to do")
+        self.privacy.add_secret(value)
+        self._secret_fields.add(((info or {}).get("role") or "", name or ""))
+        x, y, _, _ = self._resolve(st["into"])  # the box took the focus: click back into the field
+        self._guard_point(x, y)
+        self.input.click(x, y)
+        time.sleep(0.15)
+        self._settled_focus()
+        self._guard_keys()
+        self._typed_secret = True
+        if st.get("clear"):
+            self.input.press("ctrl+a")
+        lost = self._clip_paste(value)
+        value = ""
+        audit({"event": "secret_entered", "what": what, "field": name})
+        if st.get("enter"):
+            self.input.press("enter")
+        return (f"the user entered {what} through the secret box and it was pasted into {where}. You never see "
+                "it: it shows as [secret] in text and the field is blacked out in screenshots. Don't read it back "
+                "or copy it elsewhere" + (f" (the user's clipboard lost {lost} item(s))" if lost else ""))
         if "paste_file" in st:
             path = str(st["paste_file"])
             text = clip.read_file(path)
@@ -1413,19 +1641,7 @@ class Desktop:
         self._require({"kind": "type", "password": bool(f and f.password), "name": f.name if f else ""})
         if st.get("clear"):
             self.input.press("ctrl+a")  # the paste replaces the selection
-        area = self.areas[0]
-        before = thumb(grab(area))
-        saved, lost = clip.save()
-        try:
-            clip.set_text(text, private=True)
-            self.input.press("ctrl+v")
-            # Restore only once the app has taken the text (the screen changes), so it can't paste the old content.
-            end = time.time() + min(3.0, 1.0 + len(text) / 20000)
-            while time.time() < end and not changed(before, thumb(grab(area)), self._moving):
-                time.sleep(0.1)
-            time.sleep(0.25)
-        finally:
-            clip.restore(saved)
+        lost = self._clip_paste(text)
         if st.get("enter"):
             self.input.press("enter")
         note = f"pasted {len(text)} chars{src}"
@@ -1898,6 +2114,16 @@ def _root_at(x: int, y: int) -> int:
         return 0
 
 
+def _on_areas(hwnd: int, areas) -> bool:
+    """True when the window's center is on one of the screens the agent controls."""
+    try:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    except Exception:
+        return True  # unknown: assume it is in the way
+    cx, cy = (left + right) // 2, (top + bottom) // 2
+    return any(a.contains(cx, cy) for a in areas)
+
+
 def _related(a: int, b: int) -> bool:
     """True when one window is owned by the other (dialogs, popups, menus of the same app)."""
     for start, other in ((a, b), (b, a)):
@@ -1930,12 +2156,14 @@ def _wait_input_idle(hwnd: int, timeout_ms: int = 3000) -> None:
         pass
 
 
-STEP_KINDS = ("click", "dblclick", "rclick", "hover", "type", "paste", "paste_file", "navigate", "key", "key_down",
-              "key_up", "scroll", "drag", "wait_stable", "wait_ocr", "wait", "sleep", "read", "focus", "launch")
+STEP_KINDS = ("click", "dblclick", "rclick", "hover", "type", "ask_secret", "paste", "paste_file", "navigate", "key",
+              "key_down", "key_up", "scroll", "drag", "wait_stable", "wait_ocr", "wait", "sleep", "read", "focus",
+              "launch")
 # Steps that should visibly change something (the batch warns when none of them did), and the ones where
 # keyboard focus matters (the report says where focus ended up).
-EFFECT_STEPS = {"click", "dblclick", "rclick", "type", "paste", "paste_file", "navigate", "key", "scroll", "drag"}
-FOCUS_STEPS = {"click", "dblclick", "type", "paste", "paste_file", "key", "navigate"}
+EFFECT_STEPS = {"click", "dblclick", "rclick", "type", "ask_secret", "paste", "paste_file", "navigate", "key",
+                "scroll", "drag"}
+FOCUS_STEPS = {"click", "dblclick", "type", "ask_secret", "paste", "paste_file", "key", "navigate"}
 
 
 def _kind(st) -> str:
@@ -1950,6 +2178,21 @@ def _delay(st: dict, default: float) -> float:
         return max(0.0, min(float(st["delay_ms"]), 1000.0)) / 1000 if st.get("delay_ms") is not None else default
     except (TypeError, ValueError):
         return default
+
+
+_PRIVATE_FIELD = re.compile(
+    r"user ?name|user ?id|login|log in|sign in|e-?mail|server|host|\bip\b|account|token|api ?key|secret|"
+    r"(ip|e-?mail|street|home|postal|billing|shipping|mailing) ?address|passphrase|\botp\b|one-time|\b[26]fa\b|"
+    r"(verification|security|access|auth|confirmation|sms) ?code|\bpin\b|card|cvv|cvc|iban|\bssn\b|"
+    r"social security|phone|mobile", re.I)
+_PRIVATE_VALUE = re.compile(
+    r"[\w.+-]+@[\w-]+(\.[\w-]+)+|\b(\d{1,3}\.){3}\d{1,3}\b|\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){4,7}\b", re.I)
+
+
+def _private_input(text: str, *field_names: str) -> bool:
+    """Typed text the step log should not keep: anything typed into a login, server, account or code field, or
+    that looks like an email or IP address (a password field is handled separately)."""
+    return bool(_PRIVATE_VALUE.search(text)) or any(n and _PRIVATE_FIELD.search(n) for n in field_names)
 
 
 def _step_text(st) -> str:

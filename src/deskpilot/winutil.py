@@ -119,10 +119,17 @@ def foreground() -> int:
     return user32.GetForegroundWindow()
 
 
+def _note_ours() -> None:
+    from . import act
+
+    act._note_ours()
+
+
 def focus(hwnd: int, local: bool = False) -> bool:
     if not local:
         done, res = _via_helper("focus", hwnd=hwnd)
         if done:
+            _note_ours()  # the helper may have sent a no-op key to lift the foreground lock
             return bool(res)
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
@@ -152,6 +159,7 @@ def focus(hwnd: int, local: bool = False) -> bool:
         # Last resort: a no-op key event (VK 0xFF, no meaning) also lifts the foreground lock.
         user32.keybd_event(0xFF, 0, 0, 0)
         user32.keybd_event(0xFF, 0, 2, 0)
+        _note_ours()  # our own key: not the user's input
         ok = _try()
     time.sleep(0.15)
     return foreground() == hwnd

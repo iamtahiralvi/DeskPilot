@@ -2,7 +2,9 @@
 
 | Result or symptom | Meaning | What to do |
 |---|---|---|
-| `note: the user took the mouse…` | The user used the mouse; DeskPilot waited for them to let go and redid the step | Continue, but read the diff first: they may have changed the screen |
+| `note: the user moved the mouse…` | The user touched the mouse or keys; when they let go the screen looked the same, so the steps went on | Nothing; read the report as usual |
+| `STOPPED before step N…` | The user used the computer and the screen changed, or another app came to the front by itself. The remaining steps were NOT run | Read the full screen in the result and send only the steps that still fit it |
+| `note: released ctrl…` | Your steps left a key held down (key_down without key_up) | Pair `key_down` with `key_up` in the same `act` |
 | `the user has been using the mouse for 60s` | They are still working | Don't fight them. Wait, then call `act` again with the remaining steps |
 | `… is hidden behind "…"` | A popup, menu or sticky header covers the element | Close/scroll it, or `screenshot()` and click what you see |
 | `PAUSED` / `STOPPED` by the user | The user paused or stopped you | Stop at once and report. Never resume yourself |

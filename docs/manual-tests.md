@@ -56,6 +56,16 @@ Approve its UAC prompt yourself.
 | 22d | In Explorer, double-click a .txt file | Step report: `⚠ "… Notepad" (Notepad.exe) is now in front, not the window clicked ("…")` |
 | 22e | Click a button in Notepad (e.g. a menu) | No `is now in front` note |
 
+## The user takes over, and secrets
+
+| # | Ask the agent / do | Expected |
+|---|---|---|
+| 22f | While the agent is thinking between two calls, click a different link on its page | Next `act`: `NOT DONE: the user used the PC since you last looked … NONE of your steps were run`, then the current screen |
+| 22g | Same, but only nudge the mouse (no click) | The steps run as normal |
+| 22h | After 22f, the agent sends `{"click": [x, y]}` from its old screenshot | Refused: `… Take a new screenshot() first` |
+| 22i | On a page with an API key field: `act([{"ask_secret": "Test key", "into": "<field>"}])` | DeskPilot's secret box opens; paste a value, Enter: it lands in the field. The reply, timeline and later snapshots never show it (`[secret]`), and a screenshot shows the field blacked out |
+| 22j | Same, press Esc in the box | `the user cancelled the secret box`, nothing typed |
+
 ## Regression spot checks
 
 | # | Ask the agent / do | Expected |

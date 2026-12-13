@@ -6,6 +6,7 @@ local page. Files older than keep_days are deleted.
 """
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import os
@@ -18,13 +19,45 @@ DIR = HOME / "timeline"
 LOG = DIR / "timeline.jsonl"
 PAGE = DIR / "timeline.html"
 THUMB = (480, 300)
+PAGE_MAX = 3000  # steps shown on the page; older ones stay in the log until they expire
 _lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _locked():
+    """Several DeskPilot servers (one per AI session) write the same log. Appends and the pruning rewrite hold
+    this lock (in-process and across processes) so a rewrite never drops a step another server just wrote."""
+    with _lock:
+        fh = None
+        try:
+            import msvcrt
+
+            DIR.mkdir(parents=True, exist_ok=True)
+            fh = open(DIR / ".lock", "a+b")
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # retries for up to ~10 s, then OSError
+        except ImportError:  # not Windows
+            pass
+        except OSError:
+            if fh:
+                fh.close()
+            fh = None
+        try:
+            yield
+        finally:
+            if fh:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+                fh.close()
 
 
 def append(entry: dict) -> None:
     try:
         DIR.mkdir(parents=True, exist_ok=True)
-        with _lock, LOG.open("a", encoding="utf-8") as f:
+        with _locked(), LOG.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"t": time.time(), **entry}, ensure_ascii=False) + "\n")
     except OSError:
         pass
@@ -35,7 +68,7 @@ class Timeline:
         self.enabled = enabled
         self.keep_days = keep_days
         self.session = session
-        self.n = 0
+        self.n = 0  # pictures saved by this process (names them)
         if enabled:
             threading.Thread(target=prune, args=(keep_days,), daemon=True).start()
 
@@ -43,11 +76,11 @@ class Timeline:
         """img: a PIL image of the screen just after the step (already privacy-masked), or None."""
         if not self.enabled:
             return
-        self.n += 1
         entry = {"pid": os.getpid(), "session": self.session, "kind": kind, "text": text[:200], "ok": ok}
         if img is None:
             append(entry)
             return
+        self.n += 1
         name = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{self.n}.jpg"
         entry["thumb"] = name
         append(entry)  # the step is logged now, even if the process ends before the picture is saved
@@ -73,9 +106,11 @@ def prune(keep_days: float = 7) -> None:
             if p.stat().st_mtime < cutoff:
                 p.unlink(missing_ok=True)
         if LOG.exists():
-            keep = [ln for ln in LOG.read_text(encoding="utf-8").splitlines() if _t(ln) >= cutoff]
-            with _lock:
-                LOG.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+            with _locked():  # read and rewrite under one lock: appends from other servers wait meanwhile
+                lines = LOG.read_text(encoding="utf-8").splitlines()
+                keep = [ln for ln in lines if _t(ln) >= cutoff]
+                if len(keep) != len(lines):
+                    LOG.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
     except OSError:
         pass
 
@@ -87,9 +122,12 @@ def _t(line: str) -> float:
         return 0.0
 
 
-def entries(limit: int = 400) -> list[dict]:
+def entries(limit: int | None = None) -> list[dict]:
+    """The logged steps, oldest first (the last `limit` of them when given)."""
     try:
-        lines = LOG.read_text(encoding="utf-8").splitlines()[-limit:]
+        lines = LOG.read_text(encoding="utf-8").splitlines()
+        if limit:
+            lines = lines[-limit:]
     except OSError:
         return []
     out = []
@@ -116,14 +154,17 @@ img.big{width:min(960px,92vw);max-width:none;cursor:zoom-out}
 """
 
 
-def build_html(limit: int = 400) -> str:
-    rows = entries(limit)
+def build_html(limit: int = PAGE_MAX) -> str:
+    rows = entries()
+    total = len(rows)
+    rows = rows[-limit:] if limit else rows
     rows.reverse()  # newest first
     parts = [f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,"
              f"initial-scale=1'><title>DeskPilot timeline</title><style>{_CSS}</style></head><body><main>",
              "<h1>What the agent did</h1>",
-             f"<p class='sub'>Newest first · {len(rows)} steps · generated {time.strftime('%H:%M:%S')} · "
-             "private windows are blacked out in the pictures</p>"]
+             f"<p class='sub'>Newest first · {len(rows)} steps"
+             + (f" (the latest {len(rows)} of {total}; older ones are in timeline.jsonl)" if total > len(rows) else "")
+             + f" · generated {time.strftime('%H:%M:%S')} · private windows are blacked out in the pictures</p>"]
     day = None
     for e in rows:
         t = time.localtime(e.get("t", 0))

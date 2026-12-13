@@ -58,8 +58,10 @@ Click what you see with `act([{"click": [x, y]}])`, using pixels of the **last**
 
 - DeskPilot never fights the user. If they move the mouse while you work, it steps aside, the border shows
   "You have the mouse", and it continues once the mouse is still and no button is held (about 1.5 s).
-- The result then starts with `note: the user took the mouse during step N…`. They may have changed something:
-  read the diff, or take a screenshot, before continuing.
+- Any input of theirs counts: mouse, clicks, wheel, keys, a held Ctrl/Shift/Alt. When they let go, DeskPilot compares
+  the screen with how your last step left it. Same: it goes on (`note: the user moved the mouse…`). Changed, or
+  another app in front: `STOPPED before step N…`, the remaining steps are not run, and you get the full screen. Re-plan
+  from that screen; refs and [x,y] from before may point at something else now.
 - If they keep using it for a minute the call returns `the user has been using the mouse for 60s`. Don't retry in
   a loop. Tell the user you'll continue when they're done, or call `act` again later with the remaining steps.
 - A drag interrupted by the user is not redone automatically (the item may already be dropped). Look first.

@@ -49,16 +49,55 @@ class CursorBlocked(Exception):
     program can't move the mouse at all (UIPI), not even over other windows."""
 
 
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.GetTickCount.restype = wintypes.DWORD
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+_ours = 0  # GetTickCount() right after the agent's own last input (any input after it is the human's)
+OWN_INPUT_MS = 250  # our injected events can reach Windows' "last input" clock a little after we send them
+
+
+def _tick() -> int:
+    return int(kernel32.GetTickCount())
+
+
+def _note_ours() -> None:
+    global _ours
+    _ours = _tick()
+
+
+def last_input_tick() -> int:
+    """When Windows last saw keyboard or mouse input (ours or the human's), in GetTickCount() milliseconds."""
+    li = LASTINPUTINFO(cbSize=ctypes.sizeof(LASTINPUTINFO))
+    return int(li.dwTime) if user32.GetLastInputInfo(ctypes.byref(li)) else _tick()
+
+
+def ms_since_input() -> int:
+    return (_tick() - last_input_tick()) & 0xFFFFFFFF
+
+
+def input_since_ours(margin: int = OWN_INPUT_MS) -> bool:
+    """True when Windows saw input (mouse, keys, wheel) after the agent's own last input: that was the human."""
+    d = (last_input_tick() - _ours) & 0xFFFFFFFF
+    return margin < d < 0x80000000  # 32-bit clock: d >= 2^31 means that input came before ours
+
+
 def set_cursor(x: int, y: int) -> None:
     rc = remote_cursor
     if rc is not None:
         try:
             rc(x, y)
+            _note_ours()
             return
         except Exception:
             pass  # helper gone: try it ourselves
     if not user32.SetCursorPos(x, y):
         raise CursorBlocked(f"Windows refused to move the mouse pointer to ({x},{y})")
+    _note_ours()
 
 
 def _send_local(*inputs: INPUT) -> None:
@@ -73,10 +112,12 @@ def _send(*inputs: INPUT) -> None:
                  else (i.type, i.u.ki.wVk, i.u.ki.wScan, i.u.ki.dwFlags) for i in inputs]
         try:
             sender(items)
+            _note_ours()
             return
         except Exception:
             pass  # helper gone: fall back to sending it ourselves (works everywhere except admin windows)
     _send_local(*inputs)
+    _note_ours()
 
 
 def _mouse(flags: int, data: int = 0) -> INPUT:
@@ -107,6 +148,15 @@ def buttons_down() -> bool:
     return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04))  # left, right, middle
 
 
+MODIFIERS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "rwin": 0x5C}
+
+
+def modifiers_down(ignore: set[int] = frozenset()) -> list[str]:
+    """Modifier keys held down right now (not counting the ones in `ignore`, e.g. held by the agent itself).
+    A held Ctrl turns the agent's wheel into zoom and its clicks into ctrl+clicks; Shift and Alt change keys."""
+    return [name for name, vk in MODIFIERS.items() if vk not in ignore and user32.GetAsyncKeyState(vk) & 0x8000]
+
+
 def cursor_pos() -> tuple[int, int]:
     p = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(p))
@@ -120,6 +170,35 @@ class Input:
         self.speed = speed
         self.grace_until = 0.0  # ignore human mouse motion until then (e.g. just after they answered a dialog)
         self.expect: tuple[int, int] | None = None  # where the agent last left the cursor (None = not tracking)
+        self.held: set[int] = set()  # keys the agent pressed with key_down and has not released yet
+
+    def mark(self) -> None:
+        """Start watching for the human's input from now on (input before this moment doesn't count)."""
+        _note_ours()
+
+    def user_active(self) -> list[str]:
+        """What the human did since the agent's last input: [] when nothing. Mouse moved away, any key or click or
+        wheel (Windows' last-input clock moved after ours), or a modifier key still held down."""
+        if time.time() < self.grace_until:
+            self.mark()
+            return []
+        out = []
+        if self.user_moved():
+            out.append("moved the mouse")
+        elif input_since_ours():
+            out.append("used the mouse or keyboard")
+        mods = modifiers_down(self.held)
+        if mods:
+            out.append("is holding " + "+".join(mods))
+        return out
+
+    def release_held(self) -> list[str]:
+        """Let go of keys the agent left held down (a stuck Ctrl turns every later scroll into a zoom)."""
+        names = [next((k for k, v in VK.items() if v == vk), f"0x{vk:02X}") for vk in sorted(self.held)]
+        for vk in list(self.held):
+            _send(_key(vk, 0, _ext(vk) | KEYEVENTF_KEYUP))
+        self.held.clear()
+        return names
 
     def grace(self, seconds: float = 1.2) -> None:
         self.grace_until = time.time() + seconds
@@ -137,17 +216,15 @@ class Input:
         `check()` runs every tick (raise from it to abort, e.g. when the user pauses). Returns seconds waited;
         raises UserBusy after `timeout`."""
         start = time.time()
-        last, still = cursor_pos(), time.time()
         while True:
             time.sleep(0.1)
             if check:
                 check()
             now = time.time()
-            p = cursor_pos()
-            if math.hypot(p[0] - last[0], p[1] - last[1]) > 2 or buttons_down():
-                last, still = p, now
-            elif now - still >= idle:
+            # Busy while Windows saw any input lately (mouse, keys, wheel), or a button or modifier is held.
+            if ms_since_input() >= idle * 1000 and not buttons_down() and not modifiers_down(self.held):
                 self.expect = None
+                self.mark()
                 return now - start
             if now - start > timeout:
                 raise UserBusy(f"the user has been using the mouse for {int(timeout)}s")
@@ -255,10 +332,12 @@ class Input:
     def key_down(self, key: str) -> None:
         vk = vk_for(key)
         _send(_key(vk, 0, _ext(vk)))
+        self.held.add(vk)
 
     def key_up(self, key: str) -> None:
         vk = vk_for(key)
         _send(_key(vk, 0, _ext(vk) | KEYEVENTF_KEYUP))
+        self.held.discard(vk)
 
 
 _EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x6F, 0xA3, 0xA5}
@@ -277,6 +356,9 @@ VK = {
     "capslock": 0x14, "printscreen": 0x2C, "apps": 0x5D, "menu": 0x5D,
     "volumeup": 0xAF, "volumedown": 0xAE, "volumemute": 0xAD, "playpause": 0xB3,
     "plus": 0xBB, "minus": 0xBD, "comma": 0xBC, "period": 0xBE,
+    # US layout names for the punctuation keys (other layouts: use the character itself, e.g. "ctrl+\\")
+    "slash": 0xBF, "backslash": 0xDC, "semicolon": 0xBA, "quote": 0xDE, "backquote": 0xC0, "grave": 0xC0,
+    "bracketleft": 0xDB, "bracketright": 0xDD, "equals": 0xBB,
 }
 for _i in range(1, 25):
     VK[f"f{_i}"] = 0x6F + _i
@@ -290,4 +372,4 @@ def vk_for(key: str) -> int:
         r = user32.VkKeyScanW(ord(k))
         if r != -1:
             return r & 0xFF
-    raise ValueError(f"unknown key '{key}'")
+    raise ValueError(f"unknown key '{key}'. Use a key name (enter, tab, escape, backspace, delete, up, f5, plus, slash, backslash...) or the single character")
