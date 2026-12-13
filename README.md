@@ -80,8 +80,10 @@ Snapshots are trimmed without losing anything the agent can use: an element nest
 - **🔁 Routines.** Record a task once, add `{{placeholders}}`, and replay it with one call.
 - **🛡️ Admin mode, only when you allow it.** Windows blocks normal programs from clicking or typing into programs that run as administrator (installers, Task Manager, regedit, hardware tools like OCCT or HWiNFO). DeskPilot spots these windows and says so, instead of clicking blindly. When the agent needs one, it can ask for **admin mode**: you confirm, then approve a Windows UAC prompt. See [Admin windows](#admin-windows-and-admin-mode).
 - **🔐 Ask-first permissions.** Deleting, paying, sending, installing, signing out, closing windows, typing into password fields and opening terminals all show an **Allow once / Allow for session / Deny** dialog. An unanswered dialog is denied after 60 s. Everything is logged to `~/.deskpilot/audit.jsonl`.
-- **🚦 One AI at a time.** If you run several AI sessions, only one can use the mouse and keyboard at a time. The first to act holds the computer until its task ends; the others are told "BUSY: another AI session (claude in my-project) is using this computer" instead of fighting over the cursor. Reading the screen never waits. A lock left by a crashed or killed session is taken over automatically.
-- **📼 Step log.** Every step is logged with a small picture of the screen right after it, failed steps included (private windows blacked out; text typed into login, server or code fields is not kept). Click **What did it do?** on the panel, or run `deskpilot timeline`, to review it, even after a kill. Kept for 7 days.
+- **🚦 One server, one AI at a time.** Every AI session on your PC shares one DeskPilot server, with one overlay and one control panel. The first session to call it uses DeskPilot until it calls `done()`, has been quiet for 2 minutes, or ends; the others are told "BUSY: another AI session (claude in my-project) is using DeskPilot" instead of fighting over the cursor, and the panel shows who is working and who is waiting. The server starts by itself when a session first needs it and quits a minute after the last session ends.
+- **📼 Step log.** Every step is logged with a small picture of the screen right after it, failed steps included (private windows blacked out; text typed into login, server or code fields is not kept). Click **What did it do?** on the panel, or run `deskpilot timeline`, to review it while a task runs or after a kill. Kept for 7 days; set `keep_history: false` to delete a session's steps and pictures as soon as the agent finishes its task.
+- **🔑 Secrets without the AI.** When a field needs an API key, token or password, the agent opens DeskPilot's secret box: you paste the value and DeskPilot puts it in the field. The AI never sees it.
+- **🧹 One-command cleanup.** `deskpilot wipe` (or double-click `scripts/DeskPilot-Wipe.cmd`) stops every DeskPilot server and deletes the step log, screenshots and audit log.
 - **🙈 Privacy.**
   - API keys, tokens, card numbers and IBANs are redacted before the model sees them.
   - Password fields show as `***`.
@@ -407,11 +409,13 @@ Rules live in `~/.deskpilot/policy.yaml`. `deskpilot policy` prints its path. Ed
 | `ask_keys` | Key combos that need your OK (`alt+f4`, `ctrl+w`…) |
 | `ask_launch` | Programs that need your OK (terminals, regedit…) |
 | `ask_close_window`, `ask_password_typing`, `ask_switch_screen` | Ask before these actions |
-| `confirm_timeout_seconds` | Auto-deny an unanswered dialog after this long (default 60) |
+| `owner_idle_seconds` | A session that uses DeskPilot keeps it until `done()`, or until it has been quiet this long (default 120); then another session may take over |
+| `confirm_timeout_seconds` | Auto-deny an unanswered dialog after this long (default 180; the countdown pauses while the mouse is over the dialog) |
 | `private_windows` | Windows that are never read, captured or clicked |
 | `redact_secrets` | Redact keys, tokens and card numbers from what the model sees |
 | `use_my_browser` | Default `false`: your everyday browser is read through the screen, with no prompt. `true` = also use DevTools on it (you approve Chrome's prompt) |
 | `timeline`, `timeline_keep_days` | Keep the step log with screen pictures (default `true`, 7 days) |
+| `keep_history` | `true` (default): keep the step log, pictures and audit details for `timeline_keep_days`. `false`: a session's steps and pictures are deleted when its task ends (leftovers after 1 day), and `audit.jsonl` keeps no window titles, names or summaries |
 | `look_before_acting` | Hold back an action when the agent hasn't looked at the screen recently (default `true`) |
 | `look_fresh_seconds` | How recent "recently" is: a look or action within this many seconds counts (default `60`) |
 | `token_budget_per_task` | Pause the agent once one task (until it calls `done()`) has received this many tokens from DeskPilot, so a stuck loop can't burn tokens unseen. **Resume** on the panel allows another budget's worth (default 100000, `0` = no limit) |
@@ -425,16 +429,21 @@ Other files in `~/.deskpilot/`:
 - `routines/*.json`: saved routines
 - `audit.jsonl`: the action log
 - `timeline/`: the step log and its pictures (`deskpilot timeline` opens it)
+- `issues.jsonl`: what went wrong (step kind and error, with quoted text, numbers, URLs and paths removed), kept to improve DeskPilot
 
 ## CLI
 
 ```
-deskpilot serve      run the MCP server over stdio (your AI client runs this)
+deskpilot serve      the MCP server over stdio (your AI client runs this); it relays to the one shared
+                     DeskPilot server and starts it when needed
+deskpilot daemon     the shared server itself (started for you; you never need to run it)
 deskpilot pick       choose the screen and permission mode
 deskpilot policy     create or print the path of the rules file
 deskpilot doctor     list screens and check that OCR works
 deskpilot timeline   open the step log: what the agent did, with a picture after each step
 deskpilot unlock     allow DeskPilot again after you used the kill switch
+deskpilot wipe       stop every DeskPilot server, delete the step log, screenshots and audit log
+                     (--all: also the issues log, routines and the agent browser's logins; --yes: no question)
 ```
 
 ## Safety

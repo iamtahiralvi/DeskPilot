@@ -30,7 +30,7 @@ DEFAULT_POLICY = {
     "ask_switch_screen": True,
     # Click targets matching these are always refused.
     "deny_click_words": [],
-    "confirm_timeout_seconds": 60,
+    "confirm_timeout_seconds": 180,
     # Privacy: windows whose title/app contains any of these are never read, captured or clicked.
     "private_windows": ["1password", "bitwarden", "keepass", "lastpass", "dashlane", "proton pass",
                         "windows security", "credential manager", "authenticator",
@@ -63,6 +63,14 @@ DEFAULT_POLICY = {
     # from the panel ("What did it do?") or with `deskpilot timeline`. Deleted after timeline_keep_days.
     "timeline": True,
     "timeline_keep_days": 7,
+    # Keep the step log, its pictures and the details in audit.jsonl (window titles, field names, task summaries)
+    # for timeline_keep_days (default true). false: a session's steps and pictures are deleted when the agent calls
+    # done(), leftovers after a day at most, and audit.jsonl keeps only which kinds of actions you allowed or denied.
+    # What went wrong is always kept, without screen content, in issues.jsonl (to improve DeskPilot).
+    "keep_history": True,
+    # One DeskPilot serves every AI session. A session keeps it until done(), or until it has been quiet this long;
+    # meanwhile other sessions get BUSY.
+    "owner_idle_seconds": 120,
     # Windows blocks clicks and typing from normal programs into programs that run as administrator (installers,
     # Task Manager, regedit, hardware tools). Admin mode starts a small DeskPilot helper with a UAC prompt so the
     # agent can use those windows too. ask = the agent may ask (you confirm, then approve UAC) and it ends at
@@ -180,11 +188,13 @@ class Gate:
         self.policy = policy or Policy()
         self.session_grants: set[str] = set()
         self._confirm = confirm or self._dialog
+        self.who = ""  # the AI session asking, shown in the dialog ("claude in niawuexpo")
 
     def _dialog(self, title: str, detail: str) -> str:
-        timeout = int(self.policy.rules.get("confirm_timeout_seconds", 60))
+        timeout = int(self.policy.rules.get("confirm_timeout_seconds", 180))
         try:
-            out = subprocess.run([sys.executable, "-m", "deskpilot.confirm", title, detail, str(timeout)],
+            out = subprocess.run([sys.executable, "-m", "deskpilot.confirm", title, detail, str(timeout),
+                                  self.who],
                                  capture_output=True, text=True, timeout=timeout + 15,
                                  creationflags=0x08000000)
             return out.stdout.strip() or "deny"
@@ -209,10 +219,17 @@ class Gate:
         return False, f"USER DENIED: {d.reason}. Do not retry; ask the user what to do instead."
 
 
+# Set from keep_history. Off: the audit log keeps only these fields (no titles, names, URLs or summaries).
+AUDIT_DETAIL = True
+AUDIT_PLAIN = {"event", "kind", "role", "answer", "allowed", "op", "mode", "on", "processes", "combo", "editable",
+               "reused", "monitor", "remember"}
+
+
 def audit(entry: dict) -> None:
     try:
         HOME.mkdir(parents=True, exist_ok=True)
-        entry = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), **{k: v for k, v in entry.items() if k != "password"}}
+        keep = (lambda k: k != "password") if AUDIT_DETAIL else (lambda k: k in AUDIT_PLAIN)
+        entry = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), **{k: v for k, v in entry.items() if keep(k)}}
         with AUDIT_FILE.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
     except Exception:

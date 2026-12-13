@@ -2,7 +2,7 @@
 
 Runs as its own process (`python -m deskpilot.overlay`). JSON commands on stdin, one per line:
   areas{rects,mode} move{x,y} click{x,y} label{text} state{v: idle|working|asking|waiting, text} log{text} stats{tokens,actions}
-  paused{v: ""|paused|takeover|stopped|moved} hide show quit
+  paused{v: ""|paused|takeover|stopped|moved} who{text: the AI session using DeskPilot} hide show quit
 hide = task finished / agent idle: remove border, cursor and panel until the agent acts again.
 Writes user commands to stdout: PANIC PAUSE RESUME TAKEOVER GIVEBACK STOP "MODE strict|normal".
 Kill switch (panel button or Ctrl+Alt+Backspace) does not go through the server: this process terminates it
@@ -41,8 +41,8 @@ def kill_now(reason: str):
 
 
 def _hotkey_thread(q: queue.Queue):
-    """Ctrl+Alt+Esc (pause) and Ctrl+Alt+Backspace (kill). Only one process can own a hotkey and every AI session
-    has its own overlay, so keep retrying: when the owner's session ends, this overlay takes over the keys."""
+    """Ctrl+Alt+Esc (pause) and Ctrl+Alt+Backspace (kill). Only one process can own a hotkey; an older DeskPilot
+    may still hold them, so keep retrying: when it ends, this overlay takes over the keys."""
     user32 = ctypes.windll.user32
     want = {1: 0x1B, 2: 0x08}
     have: set[int] = set()
@@ -148,7 +148,10 @@ class Panel:
         self.state_lbl = ctk.CTkLabel(head, text="Idle", text_color=T.FAINT, font=T.font(11), height=22,
                                       corner_radius=11, fg_color=T.CARD, padx=10)
         self.state_lbl.pack(side="right", padx=(0, 6))
-        for w in (head, self.state_lbl, self.dot, name):
+        # Which AI session is working: one DeskPilot serves every session on this PC.
+        self.who_lbl = ctk.CTkLabel(body, text="", text_color=T.MUTED, font=T.font(10), anchor="w", height=16)
+        self.who_lbl.pack(fill="x", padx=(32, 16), pady=(0, 0))
+        for w in (head, self.state_lbl, self.dot, name, self.who_lbl):
             w.bind("<ButtonPress-1>", self._drag_start)
             w.bind("<B1-Motion>", self._drag)
 
@@ -248,6 +251,9 @@ class Panel:
         emit("MODE " + ("strict" if self.strict.get() else "normal"))
 
     # -- updates
+    def set_who(self, who: str):
+        self.who_lbl.configure(text=who)
+
     def add_log(self, text: str):
         self.now.configure(text=text[:90])
         self.lines.append(time.strftime("%H:%M:%S ") + text[:46])
@@ -291,6 +297,7 @@ class Overlay:
         self.last_activity = time.time()
         self.label_text = ""
         self.label_until = 0.0
+        self.who = ""
         self.ripples: list[tuple[int, int, float]] = []
         self.panel = Panel(self)
         self.panel_area = None
@@ -367,6 +374,9 @@ class Overlay:
             self.cursor = (m["x"], m["y"])
             self.ripples.append((m["x"], m["y"], time.time()))
             self.last_activity = time.time()
+        elif op == "who":
+            self.who = m.get("text", "")
+            self.panel.set_who(self.who)
         elif op == "label":
             self.label_text = m.get("text", "")
             self.label_until = time.time() + 1.6
@@ -439,7 +449,7 @@ class Overlay:
         elif self.state == "waiting":
             text = f"You have the mouse  ·  {AGENT} continues when you let go"
         else:
-            text = f"{AGENT} is using this screen  ·  Ctrl+Alt+Esc to pause"
+            text = f"{self.who or AGENT} is using this screen  ·  Ctrl+Alt+Esc to pause"
         tw = int(6.9 * len(text)) + 56
         x1, x2 = w // 2 - tw // 2, w // 2 + tw // 2
         _round_rect(c, x1, 8, x2, 38, 15, fill=T.INK, outline=T.FG, width=1)

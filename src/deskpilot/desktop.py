@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 import win32gui
 
 from . import act as act_mod
-from . import clip, elevation, killswitch
+from . import clip, elevation, issues, killswitch
+from . import policy as policy_mod
 from . import routines as R
 from . import timeline as TL
 from .screenlock import Busy, ScreenLock
@@ -48,6 +49,7 @@ class OverlayClient:
         self.proc = None
         self.on_cmd = on_cmd
         self.lock = threading.Lock()
+        self.who = ""  # the AI session using DeskPilot now, shown on the panel and the screen banner
 
     def start(self, areas: list[Rect], mode: str):
         if self.proc is None or self.proc.poll() is not None:
@@ -62,6 +64,8 @@ class OverlayClient:
                 self.proc = None
                 return
         self.send({"op": "areas", "rects": [[a.left, a.top, a.width, a.height] for a in areas], "mode": mode})
+        if self.who:
+            self.send({"op": "who", "text": self.who})
 
     def _read(self):
         proc = self.proc
@@ -168,6 +172,13 @@ class Desktop:
             keep = float(self.gate.policy.rules.get("timeline_keep_days", 7))
         except (TypeError, ValueError):
             keep = 7.0
+        # keep_history off: each session's steps and pictures are deleted when its task ends, and
+        # anything left behind (a killed session) after a day at most. Failures go to the scrubbed issues log.
+        self.keep_history = bool(self.gate.policy.rules.get("keep_history", True))
+        if not self.keep_history:
+            keep = min(keep, 1.0)
+        policy_mod.AUDIT_DETAIL = self.keep_history
+        issues.trim()
         self.timeline = TL.Timeline(bool(self.gate.policy.rules.get("timeline", True)), keep, self.screen_lock.label)
         self._typed_secret = False
         self._typed_private = False  # the last type step went into a login/server/code field, or looked personal
@@ -206,6 +217,24 @@ class Desktop:
             self.call_admin_off()
             audit({"event": "admin", "on": False, "reason": "idle"})
 
+    def new_agent(self, label: str) -> None:
+        """Another AI session takes over DeskPilot (one shared server serves every session). Forget what the
+        previous one saw, so the new one must look before it acts and never reuses stale positions."""
+        self.screen_lock.label = label
+        self.timeline.session = label
+        self.gate.who = label
+        self.last_look = 0.0
+        self._seen = None
+        self.shot = None
+        self._shot_stale = ""
+        self.last = {"hwnd": None, "by_ref": {}}
+        self.task_log = []
+        self.task_tokens = 0
+        self._zoomed = ""
+        self.recording = None
+        self.overlay.who = label
+        self.overlay.send({"op": "who", "text": label})
+
     def finish(self, summary: str = "", reason: str = "done") -> str:
         """Task over: drop the overlay. A user Pause/Stop stays in effect (the next call shows it again);
         an automatic 'you moved the mouse' pause is cleared so the next task starts clean."""
@@ -225,6 +254,8 @@ class Desktop:
             self.screen_lock.release()
             self.timeline.record("✓ " + (summary or "task finished") if reason == "done" else "task went idle",
                                  kind="mark")
+        if reason == "done" and not self.keep_history and self.timeline.enabled:
+            self.timeline.forget()  # the user keeps no history: this session's steps and pictures go now
         self._send_stats()
         if summary:
             self.ui_log("✓ " + summary)
@@ -245,7 +276,7 @@ class Desktop:
             shown = steps[-40:]
             out += f"\nWhat you did this task ({len(steps)} steps" + (", last 40" if len(steps) > 40 else "") + "):\n"
             out += "\n".join(shown)
-            if self.timeline.enabled:
+            if self.timeline.enabled and self.keep_history:
                 try:
                     out += f"\nStep-by-step pictures for the user: {TL.build_html()}"
                 except OSError:
@@ -1070,6 +1101,8 @@ class Desktop:
         """Timeline entry for one step, with a small picture of the screen right after it (already masked)."""
         text = self._safe_step_text(st)
         self.task_log.append(f"{len(self.task_log) + 1}. {text}" + ("" if ok else f"  ✗ {why[:80]}"))
+        if not ok:
+            issues.record(_kind(st), self.privacy.text(why), target=issues.target_type(st))
         if not self.timeline.enabled:
             return
         if not ok:
@@ -1591,7 +1624,8 @@ class Desktop:
         audit({"event": "secret_asked", "what": what, "field": name})
         value = ""
         try:
-            out = subprocess.run([sys.executable, "-m", "deskpilot.secretbox", what, where, "300"],
+            out = subprocess.run([sys.executable, "-m", "deskpilot.secretbox", what, where, "300",
+                                  getattr(getattr(self, "gate", None), "who", "") or ""],
                                  capture_output=True, timeout=330, creationflags=NO_WINDOW)
             value = out.stdout.decode("utf-8", "replace").strip()
         except Exception:

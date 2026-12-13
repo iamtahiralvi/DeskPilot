@@ -1,4 +1,4 @@
-"""`deskpilot serve | pick | policy | doctor | unlock | timeline` (+ the internal `admin-helper`)."""
+"""`deskpilot serve | pick | policy | doctor | unlock | timeline | wipe` (+ the internal `admin-helper`)."""
 from __future__ import annotations
 
 import sys
@@ -59,8 +59,16 @@ def main() -> None:
         from .timeline import open_html
 
         print(open_html())
+    elif cmd == "daemon":  # the shared background server; `serve` starts it when needed
+        from .daemon import main as daemon
+
+        daemon()
+    elif cmd == "wipe":
+        from .wipe import run as wipe
+
+        sys.exit(wipe(sys.argv[2:]))
     else:
-        print("usage: deskpilot [serve|pick|policy|doctor|unlock|timeline]")
+        print("usage: deskpilot [serve|pick|policy|doctor|unlock|timeline|wipe [--all] [--yes]]")
         sys.exit(2)
 
 

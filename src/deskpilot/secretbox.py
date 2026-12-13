@@ -1,6 +1,6 @@
 """Secret box: the user types or pastes an API key, token or password, and DeskPilot puts it into the field.
 
-`python -m deskpilot.secretbox <what> <where> [timeout]` prints the value (or nothing when cancelled) on stdout,
+`python -m deskpilot.secretbox <what> <where> [timeout] [who]` prints the value (or nothing when cancelled) on stdout,
 which only the DeskPilot server reads. The AI never sees the value: it only learns that a secret was entered.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import sys
 from . import theme as T
 
 
-def ask(what: str, where: str = "", timeout: int = 300) -> str:
+def ask(what: str, where: str = "", timeout: int = 300, who: str = "") -> str:
     import customtkinter as ctk
 
     value = ""
@@ -23,7 +23,7 @@ def ask(what: str, where: str = "", timeout: int = 300) -> str:
 
     pad = ctk.CTkFrame(root, fg_color="transparent")
     pad.pack(padx=28, pady=24)
-    ctk.CTkLabel(pad, text="CLAUDE NEEDS A SECRET FROM YOU", text_color=T.FAINT, font=T.font(9, "bold"),
+    ctk.CTkLabel(pad, text=(who.upper() if who else "CLAUDE") + " NEEDS A SECRET FROM YOU", text_color=T.FAINT, font=T.font(9, "bold"),
                  anchor="w").pack(fill="x")
     ctk.CTkLabel(pad, text=what, text_color=T.FG, font=T.font(17, "bold"), anchor="w", justify="left",
                  wraplength=440).pack(fill="x")
@@ -71,5 +71,6 @@ if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "A secret"
     where = sys.argv[2] if len(sys.argv) > 2 else ""
     to = int(sys.argv[3]) if len(sys.argv) > 3 else 300
-    out = ask(what, where, to).strip()
+    who = sys.argv[4] if len(sys.argv) > 4 else ""
+    out = ask(what, where, to, who).strip()
     sys.stdout.buffer.write(out.encode("utf-8"))

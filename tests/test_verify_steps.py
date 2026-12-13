@@ -144,7 +144,7 @@ def test_timeline_failed_step_keeps_its_picture(tmp_path, monkeypatch):
     t.record("click Send  ✗ no element", ok=False, img=Image.new("RGB", (100, 80)))
     t.record("✓ done", kind="mark")
     rows = tl.entries()
-    assert rows[0]["thumb"].endswith("-1.jpg") and "thumb" not in rows[1]
+    assert rows[0]["thumb"].endswith(".jpg") and "thumb" not in rows[1]
 
 
 def test_timeline_prune_leaves_log_alone_when_nothing_expires(tmp_path, monkeypatch):

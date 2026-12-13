@@ -66,6 +66,16 @@ Approve its UAC prompt yourself.
 | 22i | On a page with an API key field: `act([{"ask_secret": "Test key", "into": "<field>"}])` | DeskPilot's secret box opens; paste a value, Enter: it lands in the field. The reply, timeline and later snapshots never show it (`[secret]`), and a screenshot shows the field blacked out |
 | 22j | Same, press Esc in the box | `the user cancelled the secret box`, nothing typed |
 
+## One shared server
+
+| # | Ask the agent / do | Expected |
+|---|---|---|
+| 22k | Two Claude sessions: session A runs a task, session B calls `snapshot()` meanwhile | B gets `BUSY: another AI session (claude in …) is using DeskPilot`; the panel logs `⏳ waiting: claude in …` |
+| 22l | A calls `done()`, then B calls `snapshot()` | B works; the panel and screen banner name B's session |
+| 22m | `tasklist /v` or Task Manager while both are connected | One `python -m deskpilot.daemon` (plus its launcher), one overlay |
+| 22n | Close every Claude session, wait a minute | The daemon has quit |
+| 22o | Approval dialog: move the mouse onto it | `Timer paused while your mouse is here`; it does not run out |
+
 ## Regression spot checks
 
 | # | Ask the agent / do | Expected |

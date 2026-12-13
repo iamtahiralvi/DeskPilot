@@ -1,4 +1,5 @@
-"""Ask-first permission dialog. `python -m deskpilot.confirm <title> <detail> [timeout]` -> prints once|session|deny."""
+"""Ask-first permission dialog. `python -m deskpilot.confirm <title> <detail> [timeout] [who]` -> prints
+once|session|deny. The countdown pauses while the mouse is over the dialog, so it never runs out while you read."""
 from __future__ import annotations
 
 import sys
@@ -6,7 +7,7 @@ import sys
 from . import theme as T
 
 
-def ask(title: str, detail: str, timeout: int = 60) -> str:
+def ask(title: str, detail: str, timeout: int = 180, who: str = "") -> str:
     import customtkinter as ctk
 
     answer = "deny"
@@ -25,7 +26,7 @@ def ask(title: str, detail: str, timeout: int = 60) -> str:
                  font=T.font(18, "bold")).pack(side="left", anchor="n")
     box = ctk.CTkFrame(head, fg_color="transparent")
     box.pack(side="left", padx=(14, 0))
-    ctk.CTkLabel(box, text="CLAUDE WANTS TO", text_color=T.FAINT, font=T.font(9, "bold"), anchor="w").pack(fill="x")
+    ctk.CTkLabel(box, text=(who.upper() + " WANTS TO") if who else "CLAUDE WANTS TO", text_color=T.FAINT, font=T.font(9, "bold"), anchor="w").pack(fill="x")
     ctk.CTkLabel(box, text=title, text_color=T.FG, font=T.font(17, "bold"), anchor="w", justify="left",
                  wraplength=440).pack(fill="x")
 
@@ -54,24 +55,43 @@ def ask(title: str, detail: str, timeout: int = 60) -> str:
 
     remaining = [timeout * 10]
 
+    def hovered() -> bool:
+        try:
+            x, y = root.winfo_pointerxy()
+            rx, ry = root.winfo_rootx(), root.winfo_rooty()
+            return rx <= x < rx + root.winfo_width() and ry <= y < ry + root.winfo_height()
+        except Exception:
+            return False
+
     def tick():
+        if hovered():  # the user is reading or about to click: don't run out on them
+            left.configure(text=f"Timer paused while your mouse is here ({_clock(remaining[0] // 10 + 1)} left)"
+                                "  ·  Esc = deny")
+            root.after(100, tick)
+            return
         remaining[0] -= 1
         if remaining[0] <= 0:
             done("deny")
             return
         bar.set(remaining[0] / (timeout * 10))
-        left.configure(text=f"Denied automatically in {remaining[0] // 10 + 1}s  ·  Esc = deny")
+        left.configure(text=f"Denied automatically in {_clock(remaining[0] // 10 + 1)}  ·  move the mouse here "
+                            "to pause the timer  ·  Esc = deny")
         root.after(100, tick)
 
-    tick()
     T.center(root)
+    tick()
     root.bell()
     root.mainloop()
     return answer
 
 
+def _clock(s: int) -> str:
+    return f"{s // 60}:{s % 60:02d}" if s >= 60 else f"{s}s"
+
+
 if __name__ == "__main__":
     t = sys.argv[1] if len(sys.argv) > 1 else "Perform an action"
     d = sys.argv[2] if len(sys.argv) > 2 else ""
-    to = int(sys.argv[3]) if len(sys.argv) > 3 else 60
-    sys.stdout.write(ask(t, d, to))
+    to = int(sys.argv[3]) if len(sys.argv) > 3 else 180
+    who = sys.argv[4] if len(sys.argv) > 4 else ""
+    sys.stdout.write(ask(t, d, to, who))

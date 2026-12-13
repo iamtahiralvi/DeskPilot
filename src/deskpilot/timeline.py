@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import html
+import itertools
 import json
 import os
 import threading
@@ -21,6 +22,7 @@ PAGE = DIR / "timeline.html"
 THUMB = (480, 300)
 PAGE_MAX = 3000  # steps shown on the page; older ones stay in the log until they expire
 _lock = threading.Lock()
+_PICTURES = itertools.count(1)  # names pictures uniquely within this process (one server, many sessions)
 
 
 @contextlib.contextmanager
@@ -68,7 +70,8 @@ class Timeline:
         self.enabled = enabled
         self.keep_days = keep_days
         self.session = session
-        self.n = 0  # pictures saved by this process (names them)
+        self.n = 0  # pictures saved by this timeline
+        self._saving: list[threading.Thread] = []  # pictures still being written
         if enabled:
             threading.Thread(target=prune, args=(keep_days,), daemon=True).start()
 
@@ -81,7 +84,7 @@ class Timeline:
             append(entry)
             return
         self.n += 1
-        name = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{self.n}.jpg"
+        name = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{next(_PICTURES)}.jpg"
         entry["thumb"] = name
         append(entry)  # the step is logged now, even if the process ends before the picture is saved
 
@@ -94,7 +97,47 @@ class Timeline:
             except Exception:
                 pass
 
-        threading.Thread(target=save, daemon=True).start()
+        t = threading.Thread(target=save, daemon=True)
+        self._saving = [x for x in self._saving if x.is_alive()] + [t]
+        t.start()
+
+    def forget(self) -> int:
+        """Delete everything this AI session logged (steps and pictures), e.g. at the end of a task when the user
+        doesn't keep a history. Other sessions' steps stay. Returns how many steps were removed."""
+        for t in self._saving:
+            t.join(timeout=3)  # a picture saved after the delete would be left behind
+        self._saving = []
+        return forget(self.session)
+
+
+def forget(session: str) -> int:
+    """Remove one AI session's steps and pictures from the log, and the rendered page (it holds step texts)."""
+    removed = 0
+    try:
+        with _locked():
+            if LOG.exists():
+                keep, gone = [], []
+                for ln in LOG.read_text(encoding="utf-8").splitlines():
+                    e = _row(ln)
+                    (gone if e.get("session", "") == session else keep).append((ln, e))
+                removed = len(gone)
+                if removed:
+                    LOG.write_text("\n".join(ln for ln, _ in keep) + ("\n" if keep else ""), encoding="utf-8")
+                for _, e in gone:
+                    if e.get("thumb"):
+                        (DIR / e["thumb"]).unlink(missing_ok=True)
+            PAGE.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return removed
+
+
+def _row(line: str) -> dict:
+    try:
+        e = json.loads(line)
+        return e if isinstance(e, dict) else {}
+    except ValueError:
+        return {}
 
 
 def prune(keep_days: float = 7) -> None:

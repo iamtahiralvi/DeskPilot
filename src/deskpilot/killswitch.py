@@ -26,8 +26,9 @@ _BUTTONS = ((0x01, 0x0004), (0x02, 0x0010), (0x04, 0x0040))               # vk, 
 # Command lines of DeskPilot's own processes: the server (installed exe, uv launcher, `python -m deskpilot`)
 # and its helper windows. Matched on python/deskpilot executables only, so a shell that merely mentions
 # "deskpilot" is never touched.
-_OURS = re.compile(r"deskpilot(\.exe)?\s+serve\b|deskpilot\.exe\s*$|-m\s+deskpilot(\.server|\.cli)?(\s+serve)?\s*$"
-                   r"|-m\s+deskpilot\.(overlay|confirm|picker)\b", re.I)
+_OURS = re.compile(r"deskpilot(\.exe)?\s+(serve|daemon)\b|deskpilot\.exe\s*$"
+                   r"|-m\s+deskpilot(\.server|\.cli)?(\s+serve)?\s*$"
+                   r"|-m\s+deskpilot\.(overlay|confirm|picker|secretbox|daemon)\b", re.I)
 _EXES = ("python.exe", "pythonw.exe", "deskpilot.exe", "python", "deskpilot")
 
 
@@ -56,7 +57,7 @@ def is_deskpilot(name: str, cmdline: list[str]) -> bool:
 
 
 def victims(server_pid: int | None, me: int) -> list:
-    """Every DeskPilot server on this PC (one per AI session; the user can't know which one misbehaves) and their
+    """Every DeskPilot process on this PC (the shared server, each AI session's relay, older servers) and their
     helper processes (dialogs, picker, other overlays), plus `server_pid`'s tree. Never this overlay or the
     launcher it runs under, and never apps the agent opened."""
     import psutil
