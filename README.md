@@ -8,6 +8,22 @@
 ![MCP](https://img.shields.io/badge/MCP-stdio-black)
 [![Glama score](https://glama.ai/mcp/servers/iamtahiralvi/DeskPilot/badges/score.svg)](https://glama.ai/mcp/servers/iamtahiralvi/DeskPilot)
 
+<p align="center">
+  <img src="docs/demo/deskpilot-sheets-demo.gif" alt="DeskPilot demo: an AI agent opens Google Sheets in Chrome, types six months of sales data with SUM totals, adds a revenue column chart and a customers line chart, and places them side by side" width="820">
+  <br><sub>An agent builds a Google Sheet with two charts in Chrome on a real Windows 11 desktop, shown at 3× speed. <a href="docs/demo/deskpilot-sheets-demo.mp4">Watch the MP4</a>.</sub>
+</p>
+
+### Looking for ChatGPT Skydive on Windows?
+
+OpenAI's [Skydive](https://openai.com/index/meet-skydive/) (December 2026) lets ChatGPT operate a Mac. It runs in the ChatGPT desktop app on macOS, and OpenAI says a Windows version is coming. DeskPilot does this kind of computer use on **Windows today**, with the AI tool you already use:
+
+- **Any MCP agent:** Claude Code, Claude Desktop, Codex CLI, Cursor, VS Code Copilot, Windsurf, Gemini CLI.
+- **Runs on your PC:** the screen is read as text on your machine, and screenshots are only taken when the agent needs one.
+- **You stay in control:** one chosen display, ask-first permissions, and Pause, Take over or Stop at any moment.
+- **Open source** under the MIT license.
+
+DeskPilot is an independent project and isn't affiliated with OpenAI.
+
 > **Platform note:** DeskPilot controls a **Windows** desktop and has been tested on **Windows 11 only**. Windows 10 will probably work but is untested.
 >
 > The server *installs and starts* on Linux and macOS, so MCP registries can check it there. But it can't control anything on those systems: every tool replies that DeskPilot only runs on Windows. It's built on Windows UI Automation, Win32 input and Windows OCR, which those systems don't have.
@@ -42,6 +58,29 @@
     <td align="center" width="50%">
       <img src="docs/screenshots/overlay-paused.png" alt="Paused state with a dashed border" width="400"><br>
       <sub><b>Paused</b>: the border turns dashed. Resume with Ctrl+Alt+Esc or from the panel.</sub>
+    </td>
+  </tr>
+</table>
+
+### Demo: Google Sheets in Chrome
+
+Frames from the demo above. The agent read the page as text and worked through the real Sheets interface with clicks and keystrokes. It used no API and ran no script inside the page.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/sheets-data.png" alt="Google Sheets with Month, Revenue and Customers columns for January to June and a Total row" width="400"><br>
+      <sub><b>Data typed in</b>: six months of figures, a bold header and <code>=SUM</code> totals.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/sheets-chart-editor.png" alt="Google Sheets chart editor open next to a revenue column chart" width="400"><br>
+      <sub><b>Chart editor</b>: the agent inserts a chart and sets it up in the side panel.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/sheets-two-charts.png" alt="Finished sheet with a Revenue vs. Month column chart next to a Customers per Month line chart" width="820"><br>
+      <sub><b>Result</b>: a revenue column chart and a customers line chart, side by side.</sub>
     </td>
   </tr>
 </table>
