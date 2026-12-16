@@ -5,7 +5,7 @@ description = "Low-token Windows computer-use MCP server with a visible agent cu
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-keywords = ["mcp", "computer-use", "windows", "automation", "ai-agent", "claude", "ui-automation"]
+keywords = ["mcp", "computer-use", "windows", "automation", "ai-agent", "claude", "ui-automation", "codex", "cursor", "desktop-automation", "skydive-alternative"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
