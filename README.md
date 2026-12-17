@@ -47,7 +47,7 @@ DeskPilot is an independent project and isn't affiliated with OpenAI.
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/permission.png" alt="Permission dialog asking to allow a click on Submit" width="400"><br>
-      <sub><b>Ask-first permissions</b>: risky steps wait for your OK and are auto-denied after 60 s.</sub>
+      <sub><b>Ask-first permissions</b>: risky steps wait for your OK and are auto-denied after 3 minutes by default.</sub>
     </td>
   </tr>
   <tr>
@@ -118,7 +118,7 @@ Snapshots are trimmed without losing anything the agent can use: an element nest
 - **📋 Your clipboard stays yours.** Typing uses real keystrokes, never the clipboard. Long text and files go in with `{"paste": …}` / `{"paste_file": …}`, which put back whatever you had copied and keep the pasted text out of Win+V history. `{"navigate": url}` opens a URL through the address bar without touching the clipboard either.
 - **🔁 Routines.** Record a task once, add `{{placeholders}}`, and replay it with one call.
 - **🛡️ Admin mode, only when you allow it.** Windows blocks normal programs from clicking or typing into programs that run as administrator (installers, Task Manager, regedit, hardware tools like OCCT or HWiNFO). DeskPilot spots these windows and says so, instead of clicking blindly. When the agent needs one, it can ask for **admin mode**: you confirm, then approve a Windows UAC prompt. See [Admin windows](#admin-windows-and-admin-mode).
-- **🔐 Ask-first permissions.** Deleting, paying, sending, installing, signing out, closing windows, typing into password fields and opening terminals all show an **Allow once / Allow for session / Deny** dialog. An unanswered dialog is denied after 60 s. Everything is logged to `~/.deskpilot/audit.jsonl`.
+- **🔐 Ask-first permissions.** Deleting, paying, sending, installing, signing out, closing windows, typing into password fields and opening terminals all show an **Allow once / Allow for session / Deny** dialog. An unanswered dialog is denied after 3 minutes by default. Everything is logged to `~/.deskpilot/audit.jsonl`.
 - **🚦 One server, one AI at a time.** Every AI session on your PC shares one DeskPilot server, with one overlay and one control panel. The first session to call it uses DeskPilot until it calls `done()`, has been quiet for 2 minutes, or ends; the others are told "BUSY: another AI session (claude in my-project) is using DeskPilot" instead of fighting over the cursor, and the panel shows who is working and who is waiting. The server starts by itself when a session first needs it and quits a minute after the last session ends.
 - **📼 Step log.** Every step is logged with a small picture of the screen right after it, failed steps included (private windows blacked out; text typed into login, server or code fields is not kept). Click **What did it do?** on the panel, or run `deskpilot timeline`, to review it while a task runs or after a kill. Kept for 7 days; set `keep_history: false` to delete a session's steps and pictures as soon as the agent finishes its task.
 - **🔑 Secrets without the AI.** When a field needs an API key, token or password, the agent opens DeskPilot's secret box: you paste the value and DeskPilot puts it in the field. The AI never sees it.
@@ -136,6 +136,8 @@ Snapshots are trimmed without losing anything the agent can use: an element nest
 - An MCP-capable AI client (see [Connect your AI tool](#connect-your-ai-tool))
 
 ## Install
+
+Use the GitHub or Claude Code marketplace instructions below. The [`deskpilot` package on PyPI](https://pypi.org/project/deskpilot/) is a different project.
 
 ### Claude Code plugin (recommended)
 
