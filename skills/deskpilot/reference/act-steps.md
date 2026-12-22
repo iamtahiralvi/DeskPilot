@@ -84,7 +84,7 @@ Key names: `enter`, `tab`, `esc`, `space`, `backspace`, `delete`, `home`, `end`,
 | wait until still | `{"wait_stable": "window", "timeout": 60, "quiet": 1}` (until that area stops changing) |
 | wait for a change, then still | `{"wait_stable": null, "after_change": true, "timeout": 60}` |
 | read text | `{"read": {"ocr": "Height"}}` or `{"read": [400, 220, 300, 40]}`: the step's line shows the text |
-| fixed pause | `{"sleep": 1.5}` or `{"wait": 1.5}` (a number = seconds; max 30; prefer waiting for text) |
+| pause | `{"sleep": 3}` (max 30; prefer waiting for text). Up to 5 s it ends early once the last step changed the screen and it settled; `"exact": true` = always the full time |
 
 A splash screen that shows a static logo is already "still". For those, wait for text that appears afterwards
 (`wait_ocr`), or use `after_change`.

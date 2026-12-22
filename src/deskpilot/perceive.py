@@ -382,6 +382,27 @@ class UIA:
         r = el.CurrentBoundingRectangle
         return r.left, r.top, r.right, r.bottom
 
+    def protected_rects(self, hwnd: int, names=()) -> list[tuple[int, int, int, int]]:
+        """Where this window's password fields, and the fields given as (role, name), are right now."""
+        root = self.uia.ElementFromHandle(hwnd)
+        conds = [self.uia.CreatePropertyCondition(P_PWD, True)]
+        for role, name in names:
+            c = self.uia.CreatePropertyCondition(P_NAME, name)
+            types = [t for t, r in ROLES.items() if r == role]
+            conds.append(self.uia.CreateAndCondition(c, self.uia.CreatePropertyCondition(P_TYPE, types[0]))
+                         if types else c)
+        out = []
+        for cond in conds:
+            found = root.FindAll(4, cond)  # descendants
+            for i in range(found.Length if found else 0):
+                try:
+                    r = self._rect(found.GetElement(i))
+                except Exception:
+                    continue
+                if r[2] - r[0] > 1 and r[3] - r[1] > 1:
+                    out.append(r)
+        return out
+
     def _hits(self, x: int, y: int, name: str, rect) -> bool:
         """Does a click at (x, y) land on the element (name, rect)? True when the element under the point is it,
         or something inside it (a label in a button), or it is inside what's under the point."""

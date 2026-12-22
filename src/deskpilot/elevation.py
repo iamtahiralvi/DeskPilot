@@ -494,6 +494,11 @@ class RoutedUIA:
                          x=x, y=y, role=role, name=name, rect=list(old_rect))
         return None if r is None else tuple(r)  # () = the element is gone
 
+    def protected_rects(self, hwnd: int, names=()):
+        if self.helper.active and window_above_us(hwnd):
+            return [tuple(r) for r in self.helper.call("protected_rects", hwnd=hwnd, names=[list(n) for n in names])]
+        return self.local.protected_rects(hwnd, names)
+
     def address_bar_info(self, hwnd: int):
         r = self._remote("address_bar_info", lambda: self.local.address_bar_info(hwnd), hwnd=hwnd)
         return (tuple(r[0]), r[1]) if r else None
@@ -600,6 +605,8 @@ def serve_helper(pipe_name: str, server_pid: int) -> int:
                     res = node_to_dict(uia.at_point(int(a["x"]), int(a["y"])))
                 elif op == "relocate":
                     res = uia.relocate(int(a["x"]), int(a["y"]), a["role"], a["name"], tuple(a["rect"]))
+                elif op == "protected_rects":
+                    res = uia.protected_rects(int(a["hwnd"]), [tuple(n) for n in a["names"]])
                 elif op == "address_bar_info":
                     res = uia.address_bar_info(int(a["hwnd"]))
                 else:

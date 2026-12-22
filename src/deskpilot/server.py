@@ -115,7 +115,8 @@ async def act(steps: list[dict[str, Any]],
     {"scroll":"down|up|left|right","amount":5,"at":T?} {"drag":T,"to":T}
     {"wait":"text","timeout":10,"gone":bool?} (accessible text) {"wait_ocr":"Save","timeout":30,"gone":bool?}
     {"wait_stable":R,"timeout":60,"quiet":1,"after_change":bool?} (until region R stops changing)
-    {"read":R} (OCR text of region R) {"sleep":1} {"focus":"w3|title"} {"launch":"app|url"}.
+    {"read":R} (OCR text of region R) {"sleep":1,"exact":bool?} (ends early once the
+    screen has settled, unless exact) {"focus":"w3|title"} {"launch":"app|url"}.
     R = null (whole screen), "window", a ref, or [x,y,w,h] in the last screenshot's pixels.
     observe: diff (default), full, screenshot (diff + an image of the screen: act and look in one call), none.
     Sensitive steps may ask the user first."""
