@@ -125,6 +125,9 @@ class Desktop:
         # now: if the user used the PC in between and the screen differs, the AI's planned steps are stale.
         self._seen = None
         self._shot_stale = ""  # why [x,y] from the last screenshot must not be clicked any more ("" = still fine)
+        self._secret_spots: list[tuple] = []  # (hwnd, title, window rect, rect) of ones that can't be looked up
+        self._last_effect: tuple[str, bool] = ("", False)  # (kind, changed the screen?) of the last effect step
+        self._next_step = None  # the step after the one running (None = it is the last)
         self._secret_fields: set[tuple[str, str]] = set()  # (role, name) of fields that got a secret: blacked out
         try:
             self.look_fresh = float(self.gate.policy.rules.get("look_fresh_seconds", 60))
@@ -717,11 +720,48 @@ class Desktop:
             l, t, r, b = w.rect
             if area.intersects(l, t, r, b) and self._private(w):
                 rects.append(w.rect)
+        return rects + self._field_rects(area)
+
+    def _field_rects(self, area: Rect) -> list[tuple]:
+        """Where password fields and fields that got a secret are NOW. Their old positions must not be used: a
+        field that moved would show, and a black box would stay behind over unrelated text."""
         secret = getattr(self, "_secret_fields", set())
-        for info in list(self.refs.info.values()) + [type("I", (), v) for v in self.web.values()]:
-            if getattr(info, "password", False) or \
-                    (secret and (getattr(info, "role", ""), getattr(info, "name", "")) in secret):
-                rects.append(info.rect)
+        spots = getattr(self, "_secret_spots", [])
+        if not secret and not spots and not any(i.password for i in list(self.refs.info.values())) \
+                and not any(v.get("password") for v in self.web.values()):
+            return []
+        rects = []
+        wins = [w for w in winutil.windows() if area.intersects(*w.rect)]
+        for w in wins:
+            try:
+                found = self.uia.protected_rects(w.hwnd, sorted(n for n in secret if n[1]))
+            except Exception:  # can't look: hide every place in this window where one was seen
+                found = [i.rect for i in list(self.refs.info.values())
+                         if (i.password or (i.role, i.name) in secret) and _inside(i.rect, w.rect)]
+            rects += [r for r in found if area.intersects(*r) and _shows(w.hwnd, r)]
+            # Read by OCR or without a name: can't be looked up, so its place counts until the page changes.
+            rects += [r for hwnd, title, at, r in spots
+                      if (hwnd, title, at) == (w.hwnd, w.title, w.rect) and _shows(hwnd, r)]
+        for ref, v in list(self.web.items()):
+            if not (v.get("password") or (v["role"], v["name"]) in secret):
+                continue
+            w = next((w for w in wins if w.hwnd == v["hwnd"]), None)
+            page = self._page(w) if w else None
+            if not page or page[2]["targetId"] != v["page"][2]["targetId"]:
+                continue  # another tab is showing
+            try:
+                r = self.browsers.where(v["page"], ref)
+                cr = self._content_rect(w.hwnd)
+                if r and cr:
+                    k = (cr[2] - cr[0]) / max(1, r["vw"])
+                    v["rect"] = (int(cr[0] + r["x"] * k), int(cr[1] + r["y"] * k),
+                                 int(cr[0] + (r["x"] + r["w"]) * k), int(cr[1] + (r["y"] + r["h"]) * k))
+                elif not r:
+                    continue
+            except Exception:
+                pass  # keep the last known place
+            if _shows(w.hwnd, v["rect"]):
+                rects.append(v["rect"])
         return rects
 
     def _grab_safe(self, area: Rect):
@@ -1250,8 +1290,10 @@ class Desktop:
             before = self._last_thumb
             fg_after = _root_of(winutil.foreground())  # the window in front after the last step
             self.input.mark()  # from here on, any mouse or keyboard input that isn't ours is the user's
-            for st in steps:
+            self._last_effect = ("", False)
+            for n, st in enumerate(steps):
                 tries = 0
+                self._next_step = steps[n + 1] if n + 1 < len(steps) else None
                 while True:
                     self._check_paused()
                     # Verify before every step that the screen is still the one the steps were planned for.
@@ -1278,6 +1320,7 @@ class Desktop:
                 self._log_step(st, img=img)
                 parts = [note] if note else []
                 if _kind(st) in EFFECT_STEPS:
+                    self._last_effect = (_kind(st), moved)
                     effects += 1
                     moved_any += moved
                     parts.append("screen changed" if moved else "NO visible change")
@@ -1501,8 +1544,7 @@ class Desktop:
             self._wait(str(st["wait"]), float(st.get("timeout", 10)), bool(st.get("gone", False)))
             return
         if "sleep" in st:
-            time.sleep(min(float(st["sleep"]), 30))
-            return
+            return self._sleep(min(float(st["sleep"]), 30), bool(st.get("exact", False)))
         if "focus" in st:
             self.window("focus", st["focus"])
             return
@@ -1511,6 +1553,28 @@ class Desktop:
             return
         raise AgentError(f"unknown step {json.dumps(st, ensure_ascii=False)[:80]}. Steps are: "
                          + ", ".join(STEP_KINDS) + '. To find then click, use {"click": "visible text"}')
+
+    def _sleep(self, seconds: float, exact: bool = False) -> str:
+        """A pause after a click, key or navigation is there to let the screen finish: end it once the step before
+        has changed the screen and nothing has moved for a moment. The full time is used when nothing changed, when
+        something keeps moving, for more than 5 s (waiting for something else), with "exact", or when the next step
+        relies on positions or focus."""
+        kind, moved = self._last_effect
+        quiet = 1.5 if kind == "navigate" else 1.0
+        if exact or not kind or seconds <= quiet or seconds > SMART_SLEEP_MAX or not _finds_target(self._next_step):
+            time.sleep(seconds)
+            return ""
+        area = self.areas[0]
+        start = still_since = time.time()
+        prev = thumb(grab(area))
+        while (now := time.time()) - start < seconds:
+            if moved and now - still_since >= quiet:
+                return f"ended after {now - start:.1f}s: the screen had settled"
+            time.sleep(min(0.12, max(0.0, start + seconds - now)))
+            cur = thumb(grab(area))
+            if changed(prev, cur):
+                prev, moved, still_since = cur, True, time.time()
+        return ""
 
     def _zoom_note(self, combo: str) -> str:
         """ctrl+plus/minus/0 (or ctrl+wheel) zooms browsers and most apps. Note it, so the agent knows positions
@@ -1670,7 +1734,12 @@ class Desktop:
             raise AgentError("the user cancelled the secret box (or it timed out), so nothing was entered. Do not "
                              "ask again on your own; ask the user what to do")
         self.privacy.add_secret(value)
-        self._secret_fields.add(((info or {}).get("role") or "", name or ""))
+        role = (info or {}).get("role") or ""
+        self._secret_fields.add((role, name or ""))
+        if (role == "ocr" or not name) and (info or {}).get("rect"):
+            w = next((w for w in winutil.windows() if w.hwnd == _root_at(x, y)), None)
+            if w:
+                self._secret_spots.append((w.hwnd, w.title, w.rect, tuple(info["rect"])))
         x, y, _, _ = self._resolve(st["into"])  # the box took the focus: click back into the field
         self._guard_point(x, y)
         self.input.click(x, y)
@@ -2194,6 +2263,31 @@ def _root_at(x: int, y: int) -> int:
         return 0
 
 
+def _inside(r, box) -> bool:
+    x, y = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+    return box[0] <= x < box[2] and box[1] <= y < box[3]
+
+
+def _shows(hwnd: int, r) -> bool:
+    """Is any part of this rect of the window visible (not covered by another window)?"""
+    xs = (r[0] + 3, (r[0] + r[2]) // 2, r[2] - 3)
+    ys = (r[1] + 3, (r[1] + r[3]) // 2, r[3] - 3)
+    return any(_root_at(x, y) in (hwnd, 0) for x in xs for y in ys)
+
+
+def _finds_target(st) -> bool:
+    """Does the next step look for its target itself (a ref or text), so it is safe to start a little early?
+    None = no next step."""
+    if st is None:
+        return True
+    if not isinstance(st, dict) or not st:
+        return False
+    if any(k in st for k in ("wait_ocr", "wait_stable")) or isinstance(st.get("wait"), str):
+        return True
+    target = next((st[k] for k in ("click", "dblclick", "rclick", "hover", "into") if k in st), None)
+    return isinstance(target, str)
+
+
 def _on_areas(hwnd: int, areas) -> bool:
     """True when the window's center is on one of the screens the agent controls."""
     try:
@@ -2236,6 +2330,7 @@ def _wait_input_idle(hwnd: int, timeout_ms: int = 3000) -> None:
         pass
 
 
+SMART_SLEEP_MAX = 5.0  # longer sleeps wait for something else than the screen settling: never cut short
 TEXT_WAIT = 3.0  # seconds a step keeps looking for its visible-text target before it fails
 STEP_KINDS = ("click", "dblclick", "rclick", "hover", "type", "ask_secret", "paste", "paste_file", "navigate", "key",
               "key_down", "key_up", "scroll", "drag", "wait_stable", "wait_ocr", "wait", "sleep", "read", "focus",

@@ -188,6 +188,10 @@ class Browsers:
     def locate(self, page, ref: str):
         return self.evaluate(page, f"({LOCATE_JS})({json.dumps(ref)})")
 
+    def where(self, page, ref: str):
+        """Where an element is now, without scrolling the page; None when it is gone."""
+        return self.evaluate(page, f"({WHERE_JS})({json.dumps(ref)})", timeout=3)
+
 
 def _url_key(u: str) -> tuple[str, str, str]:
     from urllib.parse import urlsplit
@@ -346,6 +350,17 @@ function(start, full, filt, limit) {
   walk(document, 0, 0);
   return {items: out, more, off: offCount, vw, vh, title: document.title, url: location.href, next: W.__dpn,
           scrollY: Math.round(scrollY), scrollH: document.documentElement.scrollHeight};
+}
+"""
+
+WHERE_JS = r"""
+function(id) {
+  const el = window.__dpm && window.__dpm.get(id);
+  if (!el || !el.isConnected) return null;
+  const r = el.getBoundingClientRect();
+  let ox = 0, oy = 0, w = el.ownerDocument.defaultView;
+  while (w && w.frameElement) { const f = w.frameElement.getBoundingClientRect(); ox += f.left; oy += f.top; w = w.parent; }
+  return r.width < 2 || r.height < 2 ? null : {x: r.left + ox, y: r.top + oy, w: r.width, h: r.height, vw: innerWidth};
 }
 """
 
