@@ -25,6 +25,14 @@ DEFAULT_POLICY = {
     # Programs that need your OK before launching.
     "ask_launch": ["cmd", "powershell", "pwsh", "regedit", "wt", "terminal", "taskmgr", "diskpart",
                    "mmc", "gpedit", "control"],
+    # Accepting terms and conditions, license agreements (EULA), privacy policies and cookie banners: clicking
+    # "Accept", "I agree", "Accept all", or ticking "I agree to the Terms". ask = the AI clicks it and you get a
+    # popup ("Allow for session" lets it accept every other agreement until that AI session ends); allow = no popup;
+    # deny = never. Buttons that may mean something else ("Allow all", "Accept invitation", a bare "Accept") are
+    # asked every time: neither "Allow for session" nor allow covers them.
+    "accept_terms": "ask",
+    "accept_terms_words": ["accept", "accepted", "agree", "i agree", "i accept", "accept all", "allow all",
+                           "consent", "acknowledge"],
     "ask_close_window": True,
     "ask_password_typing": True,
     "ask_switch_screen": True,
@@ -78,8 +86,8 @@ DEFAULT_POLICY = {
     "admin_mode": "ask",
     # In "ask" mode, admin mode also ends when the agent has made no call for this many minutes (0 = only at done()).
     "admin_idle_minutes": 5,
-    "ask_click_words_extra": ["rollout", "roll out", "start rollout", "release to production", "unpublish",
-                              "send for review", "delete app", "remove app"],
+    # Your own extra click words that need your OK (e.g. "rollout" to be asked before app releases).
+    "ask_click_words_extra": [],
 }
 
 
@@ -121,6 +129,8 @@ class Policy:
         self._deny_click = _word_re(self.rules["deny_click_words"])
         self._ask_keys = {normalize_combo(k) for k in self.rules["ask_keys"]}
         self._ask_launch = {a.lower() for a in self.rules["ask_launch"]}
+        self._terms = _word_re(self.rules.get("accept_terms_words", []))
+        self._terms_mode = str(self.rules.get("accept_terms", "ask")).strip().lower()
 
     def check(self, a: dict, strict: bool = False) -> Decision:
         """a = {kind, name?, role?, combo?, password?, editable?, app?, window?}."""
@@ -140,6 +150,15 @@ class Policy:
             m = not (text_box or passive or card) and self._ask_click and self._ask_click.search(name)
             if m:
                 return Decision("ask", f"click '{name}' ({m.group(1)})", f"click:{name.lower()}")
+            # "I agree", "Accept all cookies", the "I agree to the Terms" checkbox: one grant covers every agreement.
+            # "Allow all" (app permissions), "Accept invitation": not clearly an agreement, so asked every time.
+            if not (text_box or card) and self._terms and self._terms.search(name):
+                if self._terms_mode == "deny":
+                    return Decision("deny", f"accepting terms is turned off (accept_terms: deny): '{name}'")
+                if not _is_agreement(name):
+                    return Decision("ask", f"click '{name}' (may grant access or accept a request; asked every time)")
+                if self._terms_mode != "allow":
+                    return Decision("ask", f"accept terms / an agreement: click '{name}'", "terms")
         if kind == "key":
             combo = normalize_combo(a.get("combo", ""))
             if combo in self._ask_keys:
@@ -164,6 +183,18 @@ class Policy:
         if strict and kind not in ("read",):
             return Decision("ask", a.get("summary") or f"{kind} {name}".strip(), "")
         return Decision("allow")
+
+
+_AGREEMENT = re.compile(r"\b(terms|conditions|licen[cs]e|eula|agreement|privacy|cookies?|policy|policies|tos)\b", re.I)
+_PLAIN_AGREE = re.compile(r"(yes,? )?(i (agree|accept)|agree|accept all)( (and|&) (continue|proceed|close))?[.!]?", re.I)
+_NOT_AGREEMENT = re.compile(r"\b(invit\w*|requests?|permissions?|access|calls?|offers?|payments?|transfers?|orders?|"
+                            r"quotes?|connections?|devices?|control|sharing)\b", re.I)
+
+
+def _is_agreement(name: str) -> bool:
+    """Is this button clearly about terms, a license, privacy or cookies (and not an invitation, payment or
+    permission that also says "accept")?"""
+    return not _NOT_AGREEMENT.search(name) and bool(_AGREEMENT.search(name) or _PLAIN_AGREE.fullmatch(name.strip()))
 
 
 _PASSIVE_ROLES = {"checkbox", "radio", "slider", "group", "tab", "tabs", "heading", "text", "row", "treeitem",

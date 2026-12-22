@@ -35,7 +35,8 @@
 | `ADMIN WINDOW IN FRONT: …` | An admin window is the active window, so Windows blocks DeskPilot from moving the mouse anywhere | `window("focus", "wN")` the window you need first, ask the user, or `screen_info(op="admin")` |
 | `Admin mode is NOT on: the user declined…` | The user said no to admin mode | Don't ask again this task. Ask the user to do the admin step |
 | `WINDOWS SECURE DESKTOP`, or a UAC prompt ("Do you want to allow this app to make changes?") | Windows' secure desktop is showing (UAC or Ctrl+Alt+Del). Nothing can see or click it, not even admin mode; DeskPilot runs no steps meanwhile | Stop and ask the user to answer it, then `snapshot()` again |
-| A dialog appears that you didn't expect | A system or site prompt | Read it. If it asks for consent, credentials or payment, stop and ask the user |
+| `e12 "…" is no longer on the screen` | It was closed, renamed, or is covered (another window, the taskbar) | `snapshot()` again; scroll or move what covers it |
+| A dialog appears that you didn't expect | A system or site prompt | Read it. Terms, license or cookie agreement: click Accept / I agree (DeskPilot asks the user in a popup). If it asks for credentials, payment or security permission, stop and ask the user |
 | The app has no accessibility tree (Flutter web apps, games, custom-drawn apps) | `find`/`snapshot` see almost nothing | `snapshot(scope="ocr")` gives clickable OCR refs; `{"click": {"ocr": "Save"}}`; `{"wait_ocr": "Save"}`; `{"type": …, "verify": true}`; `{"read": R}` to check a value; `act(…, observe="screenshot")` |
 
 ## Before reporting a failure

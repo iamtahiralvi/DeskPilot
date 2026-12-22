@@ -222,6 +222,8 @@ class Desktop:
         previous one saw, so the new one must look before it acts and never reuses stale positions."""
         self.screen_lock.label = label
         self.timeline.session = label
+        if label != self.gate.who:  # "Allow for session" belongs to the AI session that got it
+            self.gate.session_grants.clear()
         self.gate.who = label
         self.last_look = 0.0
         self._seen = None
@@ -931,12 +933,15 @@ class Desktop:
         last = None
         for _ in range(4):  # wait out slide-open animations / smooth scrolling
             rect = self.uia.relocate(x, y, info.role, info.name, info.rect)
-            if rect is None or rect == last:
+            if not rect or rect == last:
                 break
             last = rect
             time.sleep(0.1)
         if rect is None:
             return x, y
+        if not rect:  # looked for it and it no longer exists: clicking its old spot would hit something else
+            raise AgentError(f'{ref} "{_clip(info.name, 40)}" is no longer on the screen (closed, renamed or covered '
+                             "by another window), so it was not clicked; take a new snapshot")
         info.rect = tuple(rect)
         return info.center
 
@@ -962,6 +967,9 @@ class Desktop:
         if isinstance(target, dict) and "ocr" in target:
             name, rect = self._ocr_locate(str(target["ocr"]), int(target.get("nth", 1) or 1), target.get("in"))
             return (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2, name, {"role": "ocr", "rect": rect}
+        if isinstance(target, dict) and len(target) == 1 and isinstance(next(iter(target.values())), str) \
+                and next(iter(target)) in ("text", "ref"):
+            target = next(iter(target.values()))  # {"text": "Post"} / {"ref": "e12"}: same as the plain string
         if isinstance(target, str):
             t = target.strip()
             if re.fullmatch(r"b\d+", t):
@@ -978,10 +986,15 @@ class Desktop:
                 x, y = self._locate_uia(t, info)
                 return x, y, info.name, {"role": info.role, "editable": info.editable, "password": info.password,
                                          "rect": info.rect}
-            hits = self._find(t, None, 1)
-            if hits:
-                return self._resolve(hits[0].split()[0])
-            raise AgentError(f'no element with text "{t}" on screen')
+            end = time.time() + TEXT_WAIT
+            while True:  # menus and dialogs often open a moment after the step before
+                hits = self._find(t, None, 1)
+                if hits:
+                    return self._resolve(hits[0].split()[0])
+                if time.time() >= end:
+                    raise AgentError(f'no element with text "{t}" on screen (looked for {TEXT_WAIT:g}s)')
+                self._check_paused()
+                time.sleep(0.25)
         raise AgentError(f"bad target {target!r}")
 
     def _ocr_locate(self, text: str, nth: int = 1, where=None) -> tuple[str, tuple[int, int, int, int]]:
@@ -1675,6 +1688,9 @@ class Desktop:
         return (f"the user entered {what} through the secret box and it was pasted into {where}. You never see "
                 "it: it shows as [secret] in text and the field is blacked out in screenshots. Don't read it back "
                 "or copy it elsewhere" + (f" (the user's clipboard lost {lost} item(s))" if lost else ""))
+
+    def _paste(self, st: dict) -> str:
+        """{"paste": "text"} or {"paste_file": path}: put text into the focused field (or "into") with Ctrl+V."""
         if "paste_file" in st:
             path = str(st["paste_file"])
             text = clip.read_file(path)
@@ -1799,14 +1815,27 @@ class Desktop:
 
     def _wait(self, text: str, timeout: float, gone: bool):
         end = time.time() + timeout
+        next_ocr = time.time() + min(2.0, timeout / 2)
         while time.time() < end:
             self._check_paused()
             titles = " ".join(w.title for w in winutil.windows() if winutil.on_area(w, self.areas))
             present = text.lower() in titles.lower() or self._present(text)
             if present != gone:
                 return
+            if not gone and time.time() >= next_ocr:  # visible but not accessible (placeholders, canvas text)
+                if self._on_image(text):
+                    return
+                next_ocr = time.time() + 2.0
             time.sleep(0.4)
         raise AgentError(f'timed out after {timeout:g}s waiting for "{text}"{" to disappear" if gone else ""}')
+
+    def _on_image(self, text: str) -> bool:
+        """Is `text` readable by OCR in the window in front?"""
+        try:
+            rect = self._region_rect("window")
+            return bool(ocr_match(ocr(rect, self._grab_safe(rect)), text))
+        except Exception:
+            return False
 
     def _present(self, text) -> bool:
         w = winutil.top_window(self.areas)
@@ -2207,6 +2236,7 @@ def _wait_input_idle(hwnd: int, timeout_ms: int = 3000) -> None:
         pass
 
 
+TEXT_WAIT = 3.0  # seconds a step keeps looking for its visible-text target before it fails
 STEP_KINDS = ("click", "dblclick", "rclick", "hover", "type", "ask_secret", "paste", "paste_file", "navigate", "key",
               "key_down", "key_up", "scroll", "drag", "wait_stable", "wait_ocr", "wait", "sleep", "read", "focus",
               "launch")

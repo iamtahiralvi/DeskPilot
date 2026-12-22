@@ -321,7 +321,8 @@ class UIA:
     def relocate(self, x: int, y: int, role: str, name: str, old_rect) -> tuple[int, int, int, int] | None:
         """Where an element seen at `old_rect` is NOW, so a click lands on it even after the page scrolled, a list
         expanded or the layout shifted. Returns a fresh rect whose center really shows that element (scrolling it
-        into view inside its list/page if needed), or None if it can't be found."""
+        into view inside its list/page if needed), None to keep the old rect (it is still there, or no window could
+        be searched), or () when the windows were searched and it is gone."""
         if self._hits(x, y, name, old_rect):
             return None  # still where it was: keep the snapshot rect
         hwnd = _root_hwnd_at(x, y)
@@ -333,6 +334,7 @@ class UIA:
             fg = 0
         types = [t for t, r in ROLES.items() if r == role]
         best, best_d = None, None
+        searched = False
         for h in dict.fromkeys(h for h in (fg, hwnd) if h):
             try:
                 root = self.uia.ElementFromHandle(h)
@@ -340,6 +342,7 @@ class UIA:
                 if types:
                     cond = self.uia.CreateAndCondition(cond, self.uia.CreatePropertyCondition(P_TYPE, types[0]))
                 found = root.FindAll(4, cond)  # descendants
+                searched = True
             except Exception:
                 continue
             for i in range(found.Length if found else 0):
@@ -355,7 +358,7 @@ class UIA:
                 if best_d is None or d < best_d:
                     best, best_d = el, d
         if best is None:
-            return None
+            return () if searched else None
         rect = self._rect(best)
         cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
         if not self._hits(cx, cy, name, rect):

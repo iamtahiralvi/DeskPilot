@@ -20,7 +20,7 @@ OWN_PIDS: set[int] = {os.getpid()}
 remote = None
 
 
-def _via_helper(op: str, **args):
+def _via_helper(op: str, /, **args):
     """Run a window command in the admin helper. Returns (True, result), or (False, None) to do it here."""
     if remote is None:
         return False, None

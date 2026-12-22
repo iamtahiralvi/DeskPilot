@@ -105,6 +105,39 @@ def test_gate_session_grant(tmp_path, monkeypatch):
     assert not ok and "USER DENIED" in msg
 
 
+def test_accept_terms_asks_once_per_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("DESKPILOT_HOME", str(tmp_path))
+    p = Policy(dict(DEFAULT_POLICY))
+    for name, role in [("I agree", "button"), ("Accept all", "button"), ("Agree and continue", "link"),
+                       ("I agree to the Terms of Service", "checkbox")]:
+        d = p.check({"kind": "click", "name": name, "role": role})
+        assert (d.level, d.key) == ("ask", "terms"), name
+    assert p.check({"kind": "click", "name": "Agree", "role": "edit"}).level == "allow"   # text box
+    assert p.check({"kind": "click", "name": "Agreement details"}).level == "allow"        # word boundary
+    # A dangerous word still gets its own question: a terms grant must not approve an install.
+    assert p.check({"kind": "click", "name": "Agree and install", "role": "button"}).key == "click:agree and install"
+    asked = []
+    g = Gate(Policy(dict(DEFAULT_POLICY)), confirm=lambda t, d: asked.append(t) or "session")
+    assert g.require({"kind": "click", "name": "I agree", "role": "button"})[0]
+    assert g.require({"kind": "click", "name": "Accept all cookies", "role": "button"})[0]
+    assert len(asked) == 1 and "terms" in asked[0].lower()
+    assert Policy({**DEFAULT_POLICY, "accept_terms": "allow"}).check({"kind": "click", "name": "I agree"}).level == "allow"
+    assert Policy({**DEFAULT_POLICY, "accept_terms": "deny"}).check({"kind": "click", "name": "I agree"}).level == "deny"
+
+
+def test_terms_grant_does_not_cover_permissions_or_invitations():
+    risky = ["Allow all", "Accept", "Accept invitation", "Accept call", "Accept payment terms", "Consent",
+             "Accept quote", "Accept all requests", "I agree to share access"]
+    for mode in ("ask", "allow"):
+        asked = []
+        g = Gate(Policy({**DEFAULT_POLICY, "accept_terms": mode}), confirm=lambda t, d: asked.append(t) or "session")
+        assert g.require({"kind": "click", "name": "Accept cookies", "role": "button"})[0]
+        asked.clear()
+        for name in risky + risky:  # even "Allow for session" never carries over
+            assert g.require({"kind": "click", "name": name, "role": "button"})[0]
+        assert len(asked) == 2 * len(risky)
+
+
 def test_normalize_combo():
     assert normalize_combo("Shift + Ctrl + S") == "ctrl+shift+s"
     assert normalize_combo("Control+Del") == "ctrl+delete"
@@ -131,7 +164,8 @@ def test_private_windows():
 
 def test_play_console_rules():
     p = Policy(dict(DEFAULT_POLICY))
-    assert p.check({"kind": "click", "name": "Start rollout to Production"}).level == "ask"
+    assert p.check({"kind": "click", "name": "Start rollout to Production"}).level == "allow"
+    assert p.check({"kind": "click", "name": "Unpublish app"}).level == "allow"
     assert p.check({"kind": "click", "name": "Create app"}).level == "allow"
 
 
