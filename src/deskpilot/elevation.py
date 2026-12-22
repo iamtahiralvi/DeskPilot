@@ -400,7 +400,7 @@ class AdminHelper:
                 except Exception:
                     pass
 
-    def call(self, op: str, **args):
+    def call(self, op: str, /, **args):
         with self.lock:
             if self.pipe is None:
                 raise HelperError("admin helper is not running")
@@ -457,7 +457,7 @@ class RoutedUIA:
     def __getattr__(self, name):
         return getattr(self.local, name)
 
-    def _remote(self, op: str, fallback, **args):
+    def _remote(self, op: str, fallback, /, **args):
         if self.helper.active:
             try:
                 return self.helper.call(op, **args)
@@ -492,7 +492,7 @@ class RoutedUIA:
     def relocate(self, x: int, y: int, role: str, name: str, old_rect):
         r = self._remote("relocate", lambda: self.local.relocate(x, y, role, name, old_rect),
                          x=x, y=y, role=role, name=name, rect=list(old_rect))
-        return tuple(r) if r else None
+        return None if r is None else tuple(r)  # () = the element is gone
 
     def address_bar_info(self, hwnd: int):
         r = self._remote("address_bar_info", lambda: self.local.address_bar_info(hwnd), hwnd=hwnd)
